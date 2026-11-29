@@ -376,7 +376,7 @@ test("lyclaude keeps the registered OAuth redirect and rewrites only the returne
 
 test("显式目标公开示例只扩展已确认目录内的无凭据 HTTPS 站点", async () => {
   const example = JSON.parse(await fs.readFile(new URL("../config/config.local.example.json", import.meta.url), "utf8"));
-  const readme = await fs.readFile(new URL("../README.md", import.meta.url), "utf8");
+  const readme = await fs.readFile(new URL("../docs/operations.md", import.meta.url), "utf8");
   const confirmedFolderNames = new Set((example.additionalBookmarkSources ?? [])
     .flatMap((source) => source.targetFolderNames ?? []));
 

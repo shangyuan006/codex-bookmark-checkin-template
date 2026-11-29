@@ -15,6 +15,7 @@ $verificationPath = Join-Path $root 'tmp\manual-verification.json'
 $handoffPath = Join-Path $root 'tmp\manual-handoff.json'
 $abandonPath = Join-Path $root 'tmp\manual-abandon.json'
 $navigationExtensionPath = Join-Path $root 'tmp\manual-precheckin-extension'
+$postCloseVerificationAttempted = $false
 
 function Write-ManualSessionClosure([string]$Reason) {
     $helper = Join-Path $root 'src\manual-session-lifecycle.mjs'
@@ -401,13 +402,31 @@ if ($state -and [string]$state.mode -eq 'native') {
             $loginOrigins = @($verificationTargets | Where-Object {
                 (Test-ManualLoginContinuationTarget $_) -and -not $todayAbandoned.ContainsKey($_.origin)
             } | ForEach-Object { $_.origin } | Sort-Object -Unique)
+            $readOnlyOrigins = @($verificationTargets | Where-Object {
+                -not (Test-ManualLoginContinuationTarget $_) -and -not $todayAbandoned.ContainsKey($_.origin) `
+                    -and -not $config.reauthCheckinRules.([string]$_.origin)
+            } | ForEach-Object { $_.origin } | Sort-Object -Unique)
+            $postCloseVerificationAttempted = $loginOrigins.Count -gt 0 -or $readOnlyOrigins.Count -gt 0
             if ($loginOrigins.Count -gt 0) {
                 try {
                     & (Join-Path $PSScriptRoot 'Run-Checkin.ps1') -Origins $loginOrigins -Attempts 1 `
                         -SuppressReport -ResumeManualSessionId ([string]$state.launchMarker)
                     if ($LASTEXITCODE -ne 0) { Write-Warning '定向续跑未全部确认：未完成站点仍待复核。' }
                 }
-                catch { Write-Warning '定向续跑未能启动：已保存登录状态，未完成站点仍待复核。' }
+                catch {
+                    $postCloseVerificationAttempted = $false
+                    Write-Warning '定向续跑未能启动：已保存登录状态，未完成站点仍待复核。'
+                }
+            }
+            if ($readOnlyOrigins.Count -gt 0) {
+                try {
+                    & (Join-Path $PSScriptRoot 'Verify-ManualCheckin.ps1') -Origins $readOnlyOrigins `
+                        -ResumeManualSessionId ([string]$state.launchMarker)
+                }
+                catch {
+                    $postCloseVerificationAttempted = $false
+                    Write-Warning '人工关闭后的只读复核未完成，未完成站点仍待复核。'
+                }
             }
         }
     }
@@ -443,7 +462,9 @@ finally {
         $identity = if ($state.sessionId) { [string]$state.sessionId } else { [string]$state.launchMarker }
         $closure = @($history.sessions | Where-Object identity -CEQ $identity | Select-Object -Last 1)
         $continueScript = Join-Path $PSScriptRoot 'Continue-ManualHandoff.ps1'
-        if ($closure.Count -eq 1 -and [string]$closure[0].closeReason -in @('completed', 'abandoned') -and (Test-Path -LiteralPath $continueScript)) {
+        if ($closure.Count -eq 1 -and ([string]$closure[0].closeReason -in @('completed', 'abandoned') `
+            -or ($postCloseVerificationAttempted -and [string]$closure[0].closeReason -eq 'user_requested')) `
+            -and (Test-Path -LiteralPath $continueScript)) {
             & $continueScript
         }
     }

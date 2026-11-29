@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$SkipPendingAccountVerification)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'Resolve-Runtime.ps1')
@@ -20,5 +20,23 @@ while (@(Get-CheckinAutomationBrowserProcesses $config).Count -gt 0 -and (Get-Da
 if (@(Get-CheckinAutomationBrowserProcesses $config).Count -gt 0) {
     throw '登录恢复浏览器未能正常保存并退出，停止后续自动恢复。'
 }
+$lockPath = Join-Path $root 'tmp/run.lock'
+if (Test-Path -LiteralPath $lockPath) {
+    $lease = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+    if ($lease.cleanupRequired -eq $true) {
+        $owner = Get-Process -Id ([int]$lease.pid) -ErrorAction SilentlyContinue
+        if ($owner -and [Math]::Abs(($owner.StartTime.ToUniversalTime() - ([datetime]$lease.processStartedAt).ToUniversalTime()).TotalSeconds) -lt 5) {
+            throw '复核进程仍在退出，请稍后重试清理。'
+        }
+        $guardPath = "$lockPath.guard"
+        New-Item -ItemType Directory -Path $guardPath -ErrorAction Stop | Out-Null
+        try {
+            $current = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+            if ($current.cleanupRequired -eq $true -and $current.nonce -ceq $lease.nonce -and $current.pid -eq $lease.pid) {
+                Remove-Item -LiteralPath $lockPath -Force
+            }
+        } finally { Remove-Item -LiteralPath $guardPath -Force }
+    }
+}
 $pendingAccountScript = Join-Path $PSScriptRoot 'Invoke-PendingAccountVerification.ps1'
-if (Test-Path -LiteralPath $pendingAccountScript) { & $pendingAccountScript }
+if (-not $SkipPendingAccountVerification -and (Test-Path -LiteralPath $pendingAccountScript)) { & $pendingAccountScript }

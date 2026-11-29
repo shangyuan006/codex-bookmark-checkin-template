@@ -68,7 +68,7 @@ test('normal close dispatches only saved login targets once; save-only and exter
   const execute = promisify(execFile);
   const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'login-only-close-'));
   t.after(() => fs.rm(fixture, { recursive: true, force: true }));
-  for (const dir of ['scripts', 'config', 'tmp']) await fs.mkdir(path.join(fixture, dir));
+  for (const dir of ['scripts', 'config', 'tmp', 'src']) await fs.mkdir(path.join(fixture, dir));
   for (const name of ['Close-ManualLogin.ps1', 'ManualAbandonment.ps1', 'ManualVerification.ps1', 'CheckinContract.generated.ps1', 'ResultContract.ps1']) {
     await fs.copyFile(new URL('../scripts/' + name, import.meta.url), path.join(fixture, 'scripts', name));
   }
@@ -80,6 +80,7 @@ test('normal close dispatches only saved login targets once; save-only and exter
   const recovered = 'https://recovered.example';
   await fs.writeFile(path.join(fixture, 'config/config.json'), JSON.stringify({ automationUserDataDir: profile }));
   await fs.writeFile(path.join(fixture, 'scripts/Resolve-Runtime.ps1'), `
+    function Resolve-CheckinNode($Config) { '${process.execPath.replaceAll("'", "''")}' }
     function Get-CheckinManualSessionBrowserProcesses { param($Config,$ProfilePath,$State)
       if (-not $global:fixtureClosed) { [pscustomobject]@{ProcessId=12345} }
     }
@@ -90,13 +91,25 @@ test('normal close dispatches only saved login targets once; save-only and exter
       $p|Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value {$global:fixtureClosed=$true;return $true}
       $p
     }`);
+  await fs.writeFile(path.join(fixture, 'src/manual-session-lifecycle.mjs'), `
+    import fs from 'node:fs';
+    const state=JSON.parse(fs.readFileSync('tmp/manual-session.json','utf8'));
+    fs.writeFileSync('tmp/manual-session-history.json',JSON.stringify({sessions:[{identity:state.launchMarker,closeReason:process.argv[2]}]}));
+  `);
+  await fs.writeFile(path.join(fixture, 'scripts/Continue-ManualHandoff.ps1'), '$global:dispatches++');
   await fs.writeFile(path.join(fixture, 'scripts/Run-Checkin.ps1'), `
     param([string[]]$Origins, [int]$Attempts, [switch]$SuppressReport, [string]$ResumeManualSessionId)
     $global:calls += @{origins=$Origins; attempts=$Attempts; quiet=[bool]$SuppressReport; marker=$ResumeManualSessionId;
       closed=$global:fixtureClosed; retained=(Test-Path tmp/manual-session.json);
       pending=(Get-Content -Raw tmp/manual-verification.json | ConvertFrom-Json).state}
     exit 0`);
-  for (const mode of ['normal', 'save-only', 'external', 'retained']) {
+  await fs.writeFile(path.join(fixture, 'scripts/Verify-ManualCheckin.ps1'), `
+    param([string[]]$Origins, [string]$ResumeManualSessionId)
+    $global:passiveCalls += @{origins=$Origins; marker=$ResumeManualSessionId;
+      closed=$global:fixtureClosed; retained=(Test-Path tmp/manual-session.json)}
+    if ($global:failPassive) { throw 'fixture passive failure' }
+  `);
+  for (const mode of ['normal', 'save-only', 'external', 'retained', 'failed']) {
     const sourceRunId = mode === 'retained' ? '20261118-110000' : null;
     if (mode === 'retained') await fs.writeFile(path.join(fixture, 'tmp/manual-verification.json'), JSON.stringify({
       sourceRunId: '20261118-100000', state: 'pending_verification', authoritativeEvidenceRequired: true,
@@ -108,13 +121,18 @@ test('normal close dispatches only saved login targets once; save-only and exter
         { origin: recovered, previousStatus: 'needs_attention', loginRecoveryRequired: true },
         { origin: other, previousStatus: 'interactive_challenge' }] }));
     const { stdout } = await execute(powershellExecutable, ['-NoProfile', '-NonInteractive', '-Command', `
-      $global:fixtureClosed=$${mode === 'external'}; $global:calls=@()
+      $WarningPreference='SilentlyContinue'
+      $global:fixtureClosed=$${mode === 'external'}; $global:calls=@(); $global:passiveCalls=@(); $global:dispatches=0
+      $global:failPassive=$${mode === 'failed'}
       & ./scripts/Close-ManualLogin.ps1 ${mode === 'save-only' ? '-SaveOnly' : ''} | Out-Null
       & ./scripts/Close-ManualLogin.ps1 | Out-Null
-      @{calls=$global:calls}|ConvertTo-Json -Depth 6 -Compress
+      @{calls=$global:calls; passiveCalls=$global:passiveCalls; dispatches=$global:dispatches}|ConvertTo-Json -Depth 6 -Compress
     `], { cwd: fixture, windowsHide: true, timeout: 15000 });
     const calls = JSON.parse(stdout.trim()).calls;
-    assert.deepEqual(calls, ['normal', 'retained'].includes(mode) ? [{ origins: [origin, recovered], attempts: 1, quiet: true,
+    assert.equal(JSON.parse(stdout.trim()).dispatches, ['normal', 'retained'].includes(mode) ? 1 : 0);
+    assert.deepEqual(JSON.parse(stdout.trim()).passiveCalls, ['normal', 'retained', 'failed'].includes(mode)
+      ? [{ origins: [other], marker, closed: true, retained: false }] : []);
+    assert.deepEqual(calls, ['normal', 'retained', 'failed'].includes(mode) ? [{ origins: [origin, recovered], attempts: 1, quiet: true,
       marker, closed: true, retained: false, pending: 'pending_verification' }] : []);
     const pending = JSON.parse(await fs.readFile(path.join(fixture, 'tmp/manual-verification.json'), 'utf8'));
     assert.equal(pending.manualSessionId, marker);

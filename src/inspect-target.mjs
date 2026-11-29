@@ -2,11 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBookmarkTarget } from "./bookmarks.mjs";
-import {
-  CHALLENGE_SELECTOR,
-  challengeEvidenceIsUnresolved,
-  launchAutomationContext,
-} from "./browser.mjs";
+import { launchAutomationContext } from "./automation-browser.mjs";
+import { CHALLENGE_SELECTOR, challengeEvidenceIsUnresolved } from "./browser.mjs";
 import { classifyPageText } from "./detector.mjs";
 import { assertBookmarkNavigation } from "./security.mjs";
 

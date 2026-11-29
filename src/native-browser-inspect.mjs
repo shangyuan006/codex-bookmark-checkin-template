@@ -26,6 +26,7 @@ import { verifyNativeVisitCheckin } from './native-visit-checkin.mjs';
 import { selectNativeErrorPage, recoverNativeErrorPage } from './native-error-recovery.mjs';
 import { readCheckinFeatureStatus } from './checkin-feature-status.mjs';
 import { nativeInspectionError, nativeInspectionFailure } from './native-inspection-diagnostics.mjs';
+import { loadRuntimeConfig } from './runtime-config.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -43,15 +44,12 @@ const executeDailyForm = inspectionMode === 'execute-daily-form' || inspectionMo
 const executeSamePage = inspectionMode === 'execute-same-page' || inspectionMode === 'verify-same-page';
 const encodedActionRule = process.argv[6] || "";
 const continuationOnly = process.argv.includes('--continuation-only');
+const deferCalendarProbe = process.argv.includes('--defer-calendar-probe');
 let inspectionPhase = 'connection';
 const actionRule = executeCheckin
   ? normalizeNativeCheckinActionRule(JSON.parse(Buffer.from(encodedActionRule, "base64").toString("utf8")))
   : null;
-const config = await fs.readFile(new URL('../config/config.json',import.meta.url),'utf8').then(JSON.parse).catch(error=>{
-  if(error.code==='ENOENT') return {};
-  throw error;
-});
-config.submissionJournalPath = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))),'data/submission-journal.json');
+const config = await loadRuntimeConfig(undefined, { optional: true });
 const scope = createSubmissionScope(config.submissionJournalPath,{origin:expectedOrigin},config);
 const outstanding = await scope.pending();
 let mayExecuteCheckin = executeCheckin && !forceReadOnly && outstanding.length===0;
@@ -240,7 +238,8 @@ async function inspectWithPlaywright() {
 
   if (executeSamePage) {
     const result = await continueNativeSamePage(page, { origin: expectedOrigin, allowedOrigins: [expectedOrigin] }, config, {
-      readOnly: inspectionMode === 'verify-same-page', continuationOnly, waitMs: maxWaitSeconds * 1000,
+      deferCalendarProbe,
+      readOnly: inspectionMode === 'verify-same-page', continuationOnly, nativeDebugPort: port, waitMs: maxWaitSeconds * 1000,
       advanceChallenge: (activePage, origin) => clickVisibleNativeChallengeControl(activePage, origin, {
         actionTexts: ['签到'], clickChallenge: true,
         challengeFrameStableMs: config.samePageManualCheckinRules[origin].challengeFrameStableMs ?? 3000,

@@ -9,6 +9,7 @@ function Remove-RunLockOwnedByProcess {
     if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) { return $false }
     try {
         $owner = Get-Content -Raw -Encoding UTF8 -LiteralPath $LockPath | ConvertFrom-Json
+        if ($owner.cleanupRequired -eq $true) { return $false }
         if ([int]$owner.pid -ne $ProcessId -or [string]::IsNullOrWhiteSpace([string]$owner.nonce)) { return $false }
         if (-not [string]::IsNullOrWhiteSpace([string]$owner.processStartedAt)) {
             $recordedStart = ([datetime]$owner.processStartedAt).ToUniversalTime()

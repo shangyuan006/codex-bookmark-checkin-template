@@ -9,6 +9,8 @@ export function sanitizeSequentialClickDiagnostics(value) {
     || typeof value.dispatchInvoked !== 'boolean') return null;
   return { phase: value.phase, outcome: value.outcome, dispatchInvoked: value.dispatchInvoked,
     elapsedMs: Math.max(0, Math.min(300_000, Math.round(Number(value.elapsedMs) || 0))),
+    ...(typeof value.startedAt === 'string' && Number.isFinite(Date.parse(value.startedAt))
+      ? { startedAt: new Date(value.startedAt).toISOString() } : {}),
     ...(typeof value.pageChanged === 'boolean' ? { pageChanged: value.pageChanged } : {}),
     ...(errors.has(value.errorKind) ? { errorKind: value.errorKind } : {}) };
 }
@@ -22,18 +24,29 @@ export function sanitizeSubmissionDiagnostics(value) {
     if (typeof value[key] === 'boolean') result[key] = value[key];
   }
   for (const key of ['submissionRequestCount', 'submissionResponseCount', 'submissionRejectedCount',
+    'sameOriginWriteRequestCount', 'sameOriginWriteResponseCount',
     'submissionPendingResponseCount', 'submissionVerificationRequiredCount', 'requestCount', 'rejectionCount',
     'verificationRejectionCount', 'pendingResponseCount', 'verificationRetryCount']) {
     if (Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 10000) result[key] = value[key];
   }
   if (Number.isInteger(value.submissionResponseStatus) && value.submissionResponseStatus >= 100
     && value.submissionResponseStatus <= 599) result.submissionResponseStatus = value.submissionResponseStatus;
+  for (const key of ['firstSubmissionRequestAt', 'lastSubmissionResponseAt']) {
+    if (typeof value[key] === 'string' && Number.isFinite(Date.parse(value[key]))) result[key] = new Date(value[key]).toISOString();
+  }
   const action = sanitizeSequentialClickDiagnostics(value.action);
   if (action) result.action = action;
-  if (['not_attempted', 'click_returned', 'click_failed_or_uncertain'].includes(value.clickOutcome)) result.clickOutcome = value.clickOutcome;
+  if (['not_attempted', 'existing_intent', 'in_progress', 'not_dispatched',
+    'click_returned', 'click_failed_or_uncertain'].includes(value.clickOutcome)) result.clickOutcome = value.clickOutcome;
   if (['completed', 'protected', 'rejected_intent_released'].includes(value.outcome)) result.outcome = value.outcome;
   if (value.verification && typeof value.verification === 'object') {
     const verification = {};
+    if (typeof value.verification.startedAt === 'string' && Number.isFinite(Date.parse(value.verification.startedAt))) {
+      verification.startedAt = new Date(value.verification.startedAt).toISOString();
+    }
+    if (['cloudflare', 'aliyun'].includes(value.verification.provider)) verification.provider = value.verification.provider;
+    if (typeof value.verification.manualRequired === 'boolean') verification.manualRequired = value.verification.manualRequired;
+    if (['absent','awaiting_trigger','awaiting_drag','checking','rejected','passed','visible_unknown'].includes(value.verification.widgetStage)) verification.widgetStage = value.verification.widgetStage;
     for (const key of ['challengeFrameCount', 'challengeFrameDetachedCount', 'challengeFrameReplacementCount', 'challengeRequestFailedCount', 'probeCount']) {
       const count = value.verification[key];
       if (Number.isInteger(count) && count >= 0 && count <= 10000) verification[key] = count;
@@ -48,7 +61,8 @@ export function sanitizeSubmissionDiagnostics(value) {
     if (Array.isArray(value.verification.publicErrorCodes)) verification.publicErrorCodes = [...new Set(value.verification.publicErrorCodes
       .filter(code => Number.isInteger(code) && code >= 10000 && code <= 999999))].slice(0, 12);
     if (Array.isArray(value.verification.events)) verification.events = value.verification.events.filter(event =>
-      ['frame_observed', 'frame_detached', 'request_failed', 'public_error_code', 'widget_visible'].includes(event?.kind)
+      ['frame_observed', 'frame_detached', 'request_failed', 'public_error_code', 'widget_visible',
+        'widget_absent','widget_awaiting_trigger','widget_awaiting_drag','widget_checking','widget_rejected','widget_passed','widget_visible_unknown'].includes(event?.kind)
       && Number.isFinite(event.elapsedMs) && event.elapsedMs >= 0 && event.elapsedMs <= 600000)
       .slice(-24).map(event => ({ kind: event.kind, elapsedMs: Math.round(event.elapsedMs) }));
     if (Object.keys(verification).length) result.verification = verification;
@@ -61,7 +75,7 @@ export function createSequentialClickDiagnostics(page, onProgress = () => {}) {
   let current = { phase: 'scan_control', outcome: 'in_progress', dispatchInvoked: false };
   const update = (phase, outcome = 'in_progress', extra = {}) => {
     current = sanitizeSequentialClickDiagnostics({ ...current, phase, outcome, ...extra,
-      elapsedMs: Date.now() - startedAt, pageChanged: page.url?.() !== initialUrl });
+      startedAt: new Date(startedAt).toISOString(), elapsedMs: Date.now() - startedAt, pageChanged: page.url?.() !== initialUrl });
     onProgress(current);
     return current;
   };

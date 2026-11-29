@@ -127,7 +127,7 @@ test("LinuxDO manual recovery uses explicit provider and Agent Router stages", a
   const [open, close, readme, helper] = await Promise.all([
     fs.readFile(openPath, "utf8"),
     fs.readFile(closePath, "utf8"),
-    fs.readFile(path.join(root, "README.md"), "utf8"),
+    fs.readFile(path.join(root, "docs/operations.md"), "utf8"),
     fs.readFile(helperPath, "utf8"),
   ]);
   assert.match(open, /\$provider -eq 'LinuxDO'/);
@@ -251,7 +251,7 @@ test("LinuxDO Turnstile coordinate fallback is isolated behind an explicit exper
     fs.readFile(openPath, "utf8"),
     fs.readFile(turnstileExperimentPath, "utf8"),
     fs.readFile(path.join(root, "src", "oauth-login.mjs"), "utf8"),
-    fs.readFile(path.join(root, "README.md"), "utf8"),
+    fs.readFile(path.join(root, "docs/operations.md"), "utf8"),
     fs.readFile(runnerPath, "utf8"),
     fs.readFile(indexPath, "utf8"),
     fs.readFile(path.join(root, "src", "reauth-checkin.mjs"), "utf8"),

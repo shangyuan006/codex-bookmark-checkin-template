@@ -12,6 +12,7 @@ import { applyTodayAbandonment, readTodayAbandonment } from './manual-abandonmen
 import { newerUnresolvedObservation, failureObservation } from './result-observation.mjs';
 import { sanitizeSubmissionDiagnostics } from './sequential-click-diagnostics.mjs';
 import { normalizeResultActionEntries } from './sequential-action-evidence.mjs';
+import { sanitizeManualSessionDiagnostics } from './manual-session-diagnostics.mjs';
 
 export function sanitizeForPersistence(value) {
   value = normalizeResultActionEntries(value);
@@ -23,7 +24,8 @@ export function sanitizeForPersistence(value) {
   return Object.fromEntries(Object.entries(value)
     .filter(([key]) => key !== "controls")
     .map(([key, item]) => [key, ['submissionDiagnostics', 'verificationRecoveryDiagnostics'].includes(key)
-      ? sanitizeSubmissionDiagnostics(item) : sanitizeForPersistence(item)]));
+      ? sanitizeSubmissionDiagnostics(item) : key === 'sessionDiagnostics'
+        ? sanitizeManualSessionDiagnostics(item) : sanitizeForPersistence(item)]));
 }
 
 // Scoped continuations must persist failed observations as well as completion.

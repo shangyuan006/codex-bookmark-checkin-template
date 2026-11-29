@@ -126,8 +126,13 @@ test('a rejected mutation records its status and keeps isolation without a secon
   const result = await tryConfiguredSequentialActions(view.page, target, cfg);
   assert.equal(result.status, 'needs_attention'); assert.equal(result.submissionRequestObserved, true);
   assert.equal(result.submissionResponseStatus, 500); assert.equal(result.submissionEvidenceConfigured, true);
+  assert.equal(result.submissionDiagnostics.action.phase, 'completed');
+  assert.equal(result.submissionDiagnostics.action.dispatchInvoked, true);
+  assert.equal(result.submissionDiagnostics.sameOriginWriteRequestCount, 1);
   assert.doesNotMatch(JSON.stringify(result), /private-server-detail/);
   assert.equal((await readSubmissionJournal(file)).entries[0].state, 'uncertain');
+  const history = (await readSubmissionJournal(file)).entries[0].history;
+  assert.equal(history.at(-1).submissionObservation.submissionDiagnostics.action.dispatchInvoked, true);
   const retry = await tryConfiguredSequentialActions(view.page, target, cfg);
   assert.equal(retry.failureCode, 'submission_quarantined'); assert.equal(view.counts().clicks, 1);
 });
@@ -142,6 +147,38 @@ test('GET evidence requests never count as mutations and unknown status preserve
   const blocked = await tryConfiguredSequentialActions(unknown.page, target, { ...config, submissionJournalPath: file });
   assert.equal(blocked.failureCode, 'submission_quarantined'); assert.equal(unknown.counts().clicks, 0);
   assert.equal((await readSubmissionJournal(file)).entries[0].state, 'intent');
+});
+
+for (const phase of ['trial_click', 'dispatch_click']) test(`ordinary click failures retain phase and intent: ${phase}`, async t => {
+  const file = await journal(t), view = fixture({ values: [false] });
+  const original = view.page.locator;
+  view.page.locator = () => ({ elementHandles: async () => {
+    const handles = await original().elementHandles();
+    handles[0].click = async ({ trial }) => {
+      if (trial && phase === 'trial_click' || !trial && phase === 'dispatch_click') throw Error('Timeout private-click-message');
+    };
+    return handles;
+  } });
+  const result = await tryConfiguredSequentialActions(view.page, target, { ...config, submissionJournalPath: file });
+  assert.equal(result.submissionDiagnostics.action.phase, phase);
+  assert.equal(result.submissionDiagnostics.action.dispatchInvoked, phase === 'dispatch_click');
+  assert.doesNotMatch(JSON.stringify(result), /private-click-message/);
+  const entries = (await readSubmissionJournal(file)).entries;
+  assert.equal(entries.length, phase === 'dispatch_click' ? 1 : 0);
+  if (entries.length) assert.equal(entries[0].history.at(-1).submissionObservation.submissionDiagnostics.action.phase, phase);
+});
+
+test('unconfigured same-origin writes are counted without claiming a submission match or permitting a retry', async t => {
+  const file = await journal(t), view = fixture({ values: [false] });
+  const cfg = { ...config, submissionJournalPath: file,
+    sequentialActionRules: { [origin]: { steps: [{ ...step, responseEvidence: [] }] } } };
+  const result = await tryConfiguredSequentialActions(view.page, target, cfg);
+  assert.equal(result.submissionDiagnostics.sameOriginWriteRequestCount, 1);
+  assert.equal(result.submissionDiagnostics.sameOriginWriteResponseCount, 1);
+  assert.equal(result.submissionDiagnostics.submissionRequestCount, 0);
+  assert.equal(result.submissionDiagnostics.submissionEvidenceConfigured, false);
+  assert.equal((await tryConfiguredSequentialActions(view.page, target, cfg)).failureCode, 'submission_quarantined');
+  assert.equal(view.counts().clicks, 1);
 });
 
 test('offline Edge waits for the delayed status endpoint while the real button remains pending', {

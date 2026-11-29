@@ -38,12 +38,20 @@ $nativeResult = $null
 $nativeStatePath = Join-Path $root 'tmp\agentrouter-native-state.json'
 $nativeState = $null
 try {
+    $launchReference = [datetime]::UtcNow
     $nativeProcess = Start-Process -FilePath $browser.Executable -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    $launchStartedAt = try { $nativeProcess.StartTime.ToUniversalTime().ToString('o') } catch { $launchReference.ToString('o') }
     $nativeState = [ordered]@{
         schemaVersion = 1; stage = 'automatic_native'; accountKey = $AccountKey; profile = $profile
-        pid = [int]$nativeProcess.Id; processStartedAt = $nativeProcess.StartTime.ToUniversalTime().ToString('o')
+        pid = [int]$nativeProcess.Id; processStartedAt = $launchStartedAt
+        launchProcessStartedAt = $launchStartedAt
         startedAt = (Get-Date).ToUniversalTime().ToString('o'); launchMarker = $marker; nativeDebugPort = $port
     }
+    Write-AgentRouterProviderState -Path $nativeStatePath -State $nativeState
+    $identity = Resolve-CheckinNativeBrowserIdentity -Config $config -ProfilePath $profile -State ([pscustomobject]$nativeState) -TimeoutSeconds 15 -WaitForLaunch
+    if (-not $identity) { throw 'The automatic native browser has no unique stable launch identity.' }
+    $nativeState.pid = $identity.ProcessId
+    $nativeState.processStartedAt = $identity.ProcessStartedAt
     Write-AgentRouterProviderState -Path $nativeStatePath -State $nativeState
     $oauthArguments = @((Join-Path $root 'src\oauth-login.mjs'), 'https://agentrouter.org', 'LinuxDO',
         '--login-url', 'https://agentrouter.org/login', '--automation-user-data-dir', $profile,
@@ -85,7 +93,13 @@ finally {
     # Only this automatic off-screen window may be closed here. Never close a
     # visible handoff, another account or the user's ordinary browser.
     if ($nativeState) {
-        $owned = @(Get-CheckinManualSessionBrowserProcesses -Config $config -ProfilePath $profile -State ([pscustomobject]$nativeState))
+        $identity = Resolve-CheckinNativeBrowserIdentity -Config $config -ProfilePath $profile -State ([pscustomobject]$nativeState)
+        if ($identity) {
+            $nativeState.pid = $identity.ProcessId
+            $nativeState.processStartedAt = $identity.ProcessStartedAt
+            Write-AgentRouterProviderState -Path $nativeStatePath -State $nativeState
+        }
+        $owned = if ($identity) { @(Get-CheckinManualSessionBrowserProcesses -Config $config -ProfilePath $profile -State ([pscustomobject]$nativeState)) } else { @() }
         foreach ($item in $owned) {
             $process = Get-Process -Id ([int]$item.ProcessId) -ErrorAction SilentlyContinue
             if ($process) { [void]$process.CloseMainWindow() }

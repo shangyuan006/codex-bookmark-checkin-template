@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -19,15 +20,12 @@ import { sanitizeSequentialClickDiagnostics } from './sequential-click-diagnosti
 import { checkinCycle } from './checkin-cycle.mjs';
 import { nativeInspectionFailure, parseNativeInspectionOutput } from './native-inspection-diagnostics.mjs';
 import { readSubmissionJournal, partitionSubmissions } from './submission-guard.mjs';
+import { manualObservationKey, mergeManualSessionDiagnostics } from './manual-session-diagnostics.mjs';
 
 const execute = promisify(execFile);
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const sameProfile = (a, b) => typeof a === 'string' && typeof b === 'string'
   && path.resolve(root, a).toLowerCase() === path.resolve(root, b).toLowerCase();
-const observationKey = results => JSON.stringify(results.map(result => Object.fromEntries(
-  ['origin', 'status', 'reason', 'failureCode', 'actionAttempted', 'submissionAttempted', 'evidence',
-    'cycle', 'actionResults', 'requiredActionTypes', 'firstSubmissionFailure', 'submissionDiagnostics',
-    'verificationRecoveryDiagnostics', 'continuationDiagnostics'].map(key => [key, result[key]]))));
 
 export function controlledManualRule(target, config) {
   const samePage = getSamePageManualRule(target, config);
@@ -113,6 +111,11 @@ export async function continueControlledManualSession(projectRoot, config, state
       results.push(previous); continue;
     }
     const rule = continuationInspectionRule(controlledManualRule(target, config), previous, readyOnly);
+    // Pending observers inspect the retained document each pass, but only open
+    // a passive calendar probe once a minute. Page completion always probes.
+    const lastProbe = Date.parse(previous?.calendarProbe?.checkedAt ?? '');
+    const deferCalendarProbe = readyOnly && rule.mode === 'verify-same-page'
+      && Number.isFinite(lastProbe) && now.getTime() >= lastProbe && now.getTime() - lastProbe < 60_000;
     let result;
     try {
       result = await (inspect ?? (async (target, rule) => {
@@ -120,10 +123,11 @@ export async function continueControlledManualSession(projectRoot, config, state
           String(state.nativeDebugPort), target.origin, readyOnly ? '1' : '45', rule.mode,
           rule.action ? Buffer.from(JSON.stringify(rule.action)).toString('base64') : '',
           ...(readyOnly ? ['--continuation-only'] : []),
+          ...(deferCalendarProbe ? ['--defer-calendar-probe'] : []),
           ...(previous?.browserErrorRecovery?.attempted ? ['--no-error-recovery'] : [])],
         { cwd: projectRoot, windowsHide: true, timeout: 240000, maxBuffer: 1024 * 1024 });
         return parseNativeInspectionOutput(stdout);
-      }))(target, rule);
+      }))(target, rule, { deferCalendarProbe });
     } catch (error) {
       result = nativeInspectionFailure(error);
       // A helper can fail after reserving an intent. Keep that fact even if
@@ -141,6 +145,9 @@ export async function continueControlledManualSession(projectRoot, config, state
     const firstSubmissionFailure = /^same_page_[a-z_]{1,80}$/.test(first?.failureCode ?? '')
       ? { failureCode: first.failureCode, ...(firstAction ? { action: firstAction } : {}) } : null;
     results.push({ ...result, origin: target.origin, title: target.title, folderNames: target.folderNames, cycle,
+      sessionDiagnostics: mergeManualSessionDiagnostics(previous?.sessionDiagnostics, result, referenceNow ?? new Date(),
+        { completionConfirmed: validManualCompletion({ ...result, origin: target.origin, cycle }, referenceNow ?? new Date(), config) }),
+      ...(result.calendarProbe || previous?.calendarProbe ? { calendarProbe: result.calendarProbe ?? previous.calendarProbe } : {}),
       ...(firstSubmissionFailure ? { firstSubmissionFailure } : {}),
       ...(result.browserErrorRecovery || previous?.browserErrorRecovery
         ? { browserErrorRecovery: result.browserErrorRecovery ?? previous.browserErrorRecovery } : {}),
@@ -151,10 +158,11 @@ export async function continueControlledManualSession(projectRoot, config, state
   // A pass never forgets an ambiguous click. Later passes can observe its
   // completion, but cannot turn the retained page into a second submission.
   const { atomicWriteJson } = await import('./security.mjs');
-  await atomicWriteJson(progressPath, sanitizeForPersistence({ identity: state.launchMarker, results }));
+  const persisted = sanitizeForPersistence({ identity: state.launchMarker, results });
+  await atomicWriteJson(progressPath, persisted);
   const finishedAt = new Date().toISOString();
   const changed = !readyOnly || saved?.identity !== state.launchMarker
-    || observationKey(results) !== observationKey(previousResults);
+    || manualObservationKey(persisted.results) !== manualObservationKey(sanitizeForPersistence(previousResults));
   if (changed) {
     const log = await createRunLog(path.join(projectRoot, 'logs'));
     const report = { runId: log.runId, startedAt, finishedAt, runState: 'final', isComplete: true, scopeComplete: false,
@@ -173,7 +181,7 @@ export async function continueControlledManualSession(projectRoot, config, state
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const config = JSON.parse(await fs.readFile(path.join(root, 'config/config.json'), 'utf8'));
+  const config = await loadRuntimeConfig(root);
   const args = process.argv.slice(2);
   if (args.includes('--plan')) {
     const handoff = await loadAttentionHandoff(root, args.filter(arg => arg !== '--plan'));

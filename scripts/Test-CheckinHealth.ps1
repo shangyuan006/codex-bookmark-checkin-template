@@ -21,6 +21,7 @@ $root = if ($Root) { [System.IO.Path]::GetFullPath($Root) } else { Split-Path -P
 . (Join-Path $PSScriptRoot 'Resolve-Runtime.ps1')
 . (Join-Path $PSScriptRoot 'ManualAbandonment.ps1')
 . (Join-Path $PSScriptRoot 'ResultContract.ps1')
+. (Join-Path $PSScriptRoot 'PrivateRuntimePaths.ps1')
 
 function Test-HealthPath([string]$Path) {
     return [bool]$Path -and (Test-Path -LiteralPath $Path)
@@ -454,7 +455,18 @@ $allProfileEntries = @(
 $duplicateProfileGroups = @($allProfileEntries | Group-Object { $_.path.ToLowerInvariant() } | Where-Object {
     @($_.Group.origin | Sort-Object -Unique).Count -gt 1
 })
+$privatePermissions = Test-CheckinPrivatePermissions $root $config
+$configValidation = try {
+    $rawValidation = & (Resolve-CheckinNode $config) (Join-Path $PSScriptRoot '..\src\runtime-config.mjs') --root $root
+    ($rawValidation -join [Environment]::NewLine) | ConvertFrom-Json
+} catch { [pscustomobject]@{ ok = $false; issues = @('config_validation_unavailable') } }
+$ocrModel = try {
+    $rawModel = & (Resolve-CheckinNode $config) (Join-Path $PSScriptRoot '..\src\ocr-runtime.mjs') --root $root
+    ($rawModel -join [Environment]::NewLine) | ConvertFrom-Json
+} catch { [pscustomobject]@{ ok = $false; code = 'ocr_model_unreadable' } }
 $checks = [ordered]@{
+    privateRuntimePermissions = [bool]$privatePermissions.ok
+    runtimeConfigValid = [bool]$configValidation.ok
     configPresent = $true
     runtimeIntegrityReadable = [bool]$runtimeIntegrityReadable
     runtimeIntegrityValid = [bool]$runtimeIntegrityReadable -and $integrityExitCode -eq 0 -and $runtimeIntegrity.ok -eq $true
@@ -491,6 +503,9 @@ $healthy = $failedChecks.Count -eq 0
     reason = if ($healthy) { 'ok' } else { 'checks_failed' }
     checkedAt = (Get-Date).ToString('o')
     failedChecks = $failedChecks
+    privateRuntimePermissions = $privatePermissions
+    configValidation = $configValidation
+    ocrModel = $ocrModel
     schedule = [string]$config.schedule
     browser = [string]$config.browser
     browserProcessName = [string]$config.browserProcessName
@@ -535,3 +550,4 @@ $healthy = $failedChecks.Count -eq 0
     checks = $checks
 } | ConvertTo-Json -Depth 6
 if (-not $healthy) { exit 2 }
+exit 0

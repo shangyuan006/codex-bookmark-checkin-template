@@ -4,6 +4,8 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { listBookmarkFolderCandidatesWithBackup, readBookmarkPlan, readBookmarkPlanWithBackup } from "./bookmarks.mjs";
 import { discoverInstalledBrowsers, getBrowserDefinitions, normalizeBrowserChoice } from "./browser-platform.mjs";
+import { validateRuntimeConfig, validateRuntimePaths } from './runtime-config.mjs';
+import { inspectOcrModel } from './ocr-runtime.mjs';
 
 const defaultRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rootIndex = process.argv.indexOf("--root");
@@ -24,9 +26,16 @@ const requestedScopeProvided = Array.isArray(requestedScope?.mobileFolderNames)
   && requestedScope.mobileFolderNames.length > 0
   && Array.isArray(requestedScope?.targetFolderNames)
   && requestedScope.targetFolderNames.length > 0;
-const runtimeConfig = await fs.readFile(path.join(root, "config", "config.json"), "utf8")
+let configUnreadable = false;
+const rawRuntimeConfig = await fs.readFile(path.join(root, "config", "config.json"), "utf8")
   .then(JSON.parse)
-  .catch(() => null);
+  .catch(error => { configUnreadable = error.code !== 'ENOENT'; return undefined; });
+const configValidation = rawRuntimeConfig !== undefined ? validateRuntimeConfig(rawRuntimeConfig) : { ok: !configUnreadable, issues: [] };
+if (configValidation.ok && rawRuntimeConfig !== undefined) {
+  try { await validateRuntimePaths(rawRuntimeConfig, root); }
+  catch { configValidation.ok=false; configValidation.issues.push({field:'automationUserDataDir',code:'invalid_private_path',severity:'error'}); }
+}
+const runtimeConfig = configValidation.ok ? rawRuntimeConfig : null;
 
 async function exists(value) {
   return Boolean(value) && fs.access(value).then(() => true).catch(() => false);
@@ -272,6 +281,7 @@ const installedCount = browserReports.filter((browser) => browser.executable).le
 const browserSelectionResolved = browserChoice !== "auto" || installedCount === 1;
 const majorNodeVersion = Number(process.versions.node.split(".")[0]);
 const checks = {
+  runtimeConfigValid: configValidation.ok,
   supportedWindows: process.platform === "win32",
   supportedArchitecture: process.arch === "x64" || process.arch === "arm64",
   nodeSupported: majorNodeVersion >= 20,
@@ -287,7 +297,7 @@ const checks = {
     ? configuredMultiSource ? configuredScopeMatched : matchingProfiles.length > 0
     : null,
 };
-const blockingKeys = ["supportedWindows", "nodeSupported", "writableProject", "supportedBrowserPresent", "readableBookmarkProfile"];
+const blockingKeys = ["supportedWindows", "nodeSupported", "writableProject", "supportedBrowserPresent", "readableBookmarkProfile", "runtimeConfigValid"];
 const environmentReady = blockingKeys.every((key) => checks[key]);
 const ready = environmentReady && browserSelectionResolved && bookmarkScopeProvided && checks.matchingBookmarkFolders;
 const needsUserInput = [];
@@ -309,6 +319,8 @@ console.log(JSON.stringify({
   requestedScope: requestedScopeProvided ? requestedScope : null,
   browsers: browserReports.map(publicBrowserReport),
   checks,
+  configValidation,
+  ocrModel: await inspectOcrModel(root),
   profiles,
   ...(configuredMultiSource ? {
     bookmarkSources: configuredInspection.reports,

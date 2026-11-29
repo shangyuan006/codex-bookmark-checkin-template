@@ -63,6 +63,33 @@ async function boundedJson(response, timeoutMs) {
   } finally { clearTimeout(timer); }
 }
 
+async function createPassiveCalendarPage(context, retainedPage) {
+  if (!retainedPage) return context.newPage();
+  // context.newPage() selects its tab in a visible Edge window. Create an
+  // explicitly background target in the same browser context instead.
+  const session = await context.newCDPSession(retainedPage);
+  let targetId, resolveTarget;
+  const targetReady = new Promise(resolve => { resolveTarget = resolve; });
+  try {
+    const { targetInfo } = await session.send('Target.getTargetInfo');
+    const pending = context.waitForEvent('page', { timeout: 5000, predicate: async candidate => {
+      const expected = await targetReady;
+      if (!expected) return false;
+      const probe = await context.newCDPSession(candidate);
+      try { return (await probe.send('Target.getTargetInfo')).targetInfo.targetId === expected; }
+      finally { await probe.detach().catch(() => {}); }
+    } });
+    void pending.catch(() => {});
+    const created = await session.send('Target.createTarget', { url: 'about:blank', background: true,
+      ...(targetInfo.browserContextId ? { browserContextId: targetInfo.browserContextId } : {}) });
+    targetId = created.targetId; resolveTarget(targetId);
+    return await pending;
+  } catch (error) {
+    if (targetId) await session.send('Target.closeTarget', { targetId }).catch(() => {});
+    throw error;
+  } finally { resolveTarget(null); await session.detach().catch(() => {}); }
+}
+
 // A separate passive tab lets the site's own HTTP client supply authentication.
 // Never copy storage, cookies or headers; never reload the retained check-in tab.
 export async function readPiggoCalendarState(context, target, config = {}, {
@@ -92,7 +119,7 @@ export async function readPiggoCalendarState(context, target, config = {}, {
     const task = (async () => {
       const code = response.status();
       if (code === 401) { login = true; resolveReady(); return; }
-      const data = await boundedJson(response, Math.max(1, Math.min(5000, timeoutMs)));
+      const data = await boundedJson(response, Math.max(1, Math.min(30_000, timeoutMs)));
       if (stopped) return;
       if (code === 423 && (data?.code === 'idle_locked' || data?.data?.code === 'idle_locked')) {
         lock = true; resolveReady(); return;
@@ -114,7 +141,7 @@ export async function readPiggoCalendarState(context, target, config = {}, {
     tasks.add(task); void task.finally(() => tasks.delete(task));
   };
   try {
-    page = await context.newPage();
+    page = await createPassiveCalendarPage(context, retainedPage);
     cdp = await context.newCDPSession(page);
     await cdp.send('Network.enable');
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
@@ -128,7 +155,6 @@ export async function readPiggoCalendarState(context, target, config = {}, {
     });
     page.on('response', observe);
     timer = setTimeout(resolveReady, Math.max(100, Math.min(30_000, timeoutMs)));
-    await retainedPage?.bringToFront().catch(() => {});
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     const currentPath = new URL(page.url()).pathname;
     lock ||= currentPath === '/locked'; login ||= currentPath === '/login';
@@ -152,6 +178,5 @@ export async function readPiggoCalendarState(context, target, config = {}, {
     stopped = true; clearTimeout(timer); page?.off('response', observe);
     await cdp?.detach().catch(() => {});
     await page?.close().catch(() => {});
-    await retainedPage?.bringToFront().catch(() => {});
   }
 }

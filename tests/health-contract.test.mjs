@@ -136,6 +136,11 @@ async function createFixture() {
       ],
     }],
   }), "utf8");
+  if (process.platform === 'win32') {
+    const command = `. ${quotePowerShell(path.join(root,'scripts/PrivateRuntimePaths.ps1'))}; $c=Get-Content -Raw -LiteralPath ${quotePowerShell(path.join(configDirectory,'config.json'))} | ConvertFrom-Json; [void](Set-CheckinPrivatePermissions ${quotePowerShell(fixtureRoot)} $c)`;
+    const result = spawnSync(powershellExecutable,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(command,'utf16le').toString('base64')],{encoding:'utf8',windowsHide:true});
+    assert.equal(result.status,0,result.stderr);
+  }
   return fixtureRoot;
 }
 

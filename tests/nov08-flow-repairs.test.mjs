@@ -173,21 +173,23 @@ test('native automatic recovery consumes only the existing isolated logout flow'
   for (const name of ['Invoke-AgentRouterNativeRecovery','AgentRouterAccount']) await fs.copyFile(path.resolve(`scripts/${name}.ps1`), path.join(root, `scripts/${name}.ps1`));
   await fs.writeFile(path.join(root, 'config/config.json'), JSON.stringify({ agentrouterAccounts: [{ origin: 'https://agentrouter.org',
     accountKey: 'linuxdo', provider: 'LinuxDO', linuxDoSessionStrategy: 'target_oauth', automationUserDataDir: 'data/profile' }] }));
-  await fs.writeFile(path.join(root, 'scripts/Resolve-Runtime.ps1'), `
+  await fs.copyFile(path.resolve('scripts/Resolve-Runtime.ps1'), path.join(root, 'scripts/Resolve-Runtime.ps1'));
+  await fs.appendFile(path.join(root, 'scripts/Resolve-Runtime.ps1'), `
     function Resolve-CheckinNode {param($Config) ${quote(process.execPath)}}
     function Resolve-CheckinBrowser {param($Config) @{Executable='fixture'}}
     function Get-CheckinProfileBrowserProcesses {param($Config,$ProfilePath)
-      if($global:fixtureOwned){[pscustomobject]@{ProcessId=123;CommandLine="--checkin-launch=$marker"}}
+      if($global:fixtureOwned){[pscustomobject]@{ProcessId=123;CommandLine=$script:fixtureArguments}}
     }
     function Start-Process {param($FilePath,$ArgumentList,$WindowStyle,[switch]$PassThru)
       if($WindowStyle -ne 'Hidden' -or $ArgumentList -notcontains '--window-position=-32000,-32000'){throw 'not offscreen'}
+      $script:fixtureArguments=$ArgumentList -join ' '
       $global:fixtureOwned=$true; [pscustomobject]@{Id=123;StartTime=[datetime]'2026-01-01T00:00:00Z'}
     }
     function Get-CheckinManualSessionBrowserProcesses {param($Config,$ProfilePath,$State)
       if($global:fixtureOwned){[pscustomobject]@{ProcessId=123}}
     }
     function Get-Process {param($Id,$ErrorAction)
-      $p=[pscustomobject]@{MainWindowHandle=1}
+      $p=[pscustomobject]@{Id=123;StartTime=[datetime]'2026-01-01T00:00:00Z';MainWindowHandle=1}
       $p|Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value {$global:fixtureOwned=$false;return $true};$p
     }`);
   await fs.writeFile(path.join(root, 'src/prepare-native-browser-profile.mjs'), 'process.exitCode=0;');

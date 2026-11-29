@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "language": "eng",
+  "file": "eng.traineddata",
+  "bytes": 5199098,
+  "sha256": "5dc5d8d640a212c9d6184921ba103b186f50e0fed9ee716c53e6b312b400d747",
+  "distribution": "@tesseract.js-data/eng/4.0.0_best_int"
+}

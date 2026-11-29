@@ -3,9 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAttentionHandoff } from "./attention-urls.mjs";
 import { readBookmarkPlan } from "./bookmarks.mjs";
-import { launchAutomationContext, waitForConfirmedCheckinState,
-  readConfiguredSequentialStepEvidence, clickConfiguredSequentialAction, dismissConfiguredPreCheckinOverlay,
-  watchConfiguredSequentialResponses } from "./browser.mjs";
+import { launchAutomationContext } from "./automation-browser.mjs";
+import { waitForConfirmedCheckinState, readConfiguredSequentialStepEvidence, clickConfiguredSequentialAction, dismissConfiguredPreCheckinOverlay, watchConfiguredSequentialResponses } from "./browser.mjs";
 import { closeAutomationContext } from "./automation-context-close.mjs";
 import { createSubmissionScope, guardPageSubmissions, reconcileSubmissionResult } from "./submission-guard.mjs";
 import { bindSuccessEvidence, successEvidence } from "./checkin-evidence.mjs";

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { readBookmarkPlanWithBackup } from "./bookmarks.mjs";
 import { discoverInstalledBrowsers, normalizeBrowserChoice } from "./browser-platform.mjs";
 import { atomicWriteJson, ensurePrivateDirectory } from "./security.mjs";
+import { assertRuntimeConfig, validateRuntimePaths } from './runtime-config.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -69,6 +70,7 @@ const publicRules = answers.useBuiltInSiteRules === false
   ? {}
   : await readJson(path.join(root, "config", "site-rules.public.json"), {});
 const localRules = await readJson(path.join(root, "config", "config.local.json"), {});
+assertRuntimeConfig(localRules, { strictUnknown: true });
 let config = deepMerge(deepMerge(deepMerge(defaults, publicRules), {
   mobileFolderNames: answers.mobileFolderNames,
   targetFolderNames: answers.targetFolderNames,
@@ -128,6 +130,8 @@ config = deepMerge(config, {
   schedulerRunKeyName: "CodexBookmarkDailyCheckin",
 });
 
+assertRuntimeConfig(config, { strictUnknown: true });
+await validateRuntimePaths(config, root);
 for (const directory of ["data", "logs", "tmp", "outputs"]) await ensurePrivateDirectory(path.join(root, directory));
 await atomicWriteJson(path.join(root, "config", "config.json"), config);
 console.log(JSON.stringify({

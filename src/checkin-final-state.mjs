@@ -5,6 +5,7 @@ import { validManualCompletion } from './manual-result-reconciliation.mjs';
 import { expireCycleResult } from './checkin-cycle.mjs';
 import { readEffectiveBookmarkPlan } from './effective-bookmark-plan.mjs';
 import { buildCurrentPlan } from './current-plan.mjs';
+import { resultIdentity, normalizeReauthProvider } from './result-identity.mjs';
 
 function originOf(value) {
   try {
@@ -37,32 +38,65 @@ export async function readCheckinFinalState(root, { now = new Date() } = {}) {
     ['tmp/agentrouter-manual-state.json', 'account_session'], ['tmp/manual-handoff-launch.json', 'launch'],
     ['tmp/run.lock', 'run_lock'],
   ].map(([file, label]) => read(file, label)));
-  let plan = savedPlan;
+  let plan = savedPlan, currentPlan;
   if (config?.bookmarksPath) {
     try {
       const freshPlan = await readEffectiveBookmarkPlan(config.bookmarksPath, config,
         path.join(root, 'data/last-valid-bookmark-plan.json'));
-      plan = { ...freshPlan, planFingerprint: buildCurrentPlan(freshPlan, config).planFingerprint };
+      plan = freshPlan;
     } catch { readErrors.push('bookmark_plan'); }
   }
+  try {
+    currentPlan = buildCurrentPlan(plan ?? { targets: [] }, config ?? {});
+    plan = { ...plan, planFingerprint: currentPlan.planFingerprint };
+  } catch { readErrors.push('plan_identity'); }
   const day = dateKey(now), current = String(report?.runId ?? '').startsWith(`${day}-`);
   const currentDocument = document => String(document?.sourceRunId ?? '').startsWith(`${day}-`);
   const targets = (plan?.targets ?? []).map(target => originOf(target.origin)).filter(Boolean);
   const expected = [...new Set(targets)];
-  const results = new Map((current ? report.results ?? [] : []).map(result => [originOf(result.origin),
-    expireCycleResult(result, config ?? {}, now, report.finishedAt)]));
-  const completed = result => !!result && validManualCompletion(result, now, config ?? {});
+  const results = new Map();
+  for (const result of current && Array.isArray(report.results) ? report.results : []) {
+    const origin = originOf(result?.origin);
+    if (!origin || results.has(origin)) { readErrors.push('report_identity'); continue; }
+    results.set(origin, expireCycleResult(result, config ?? {}, now, report.finishedAt));
+  }
+  const completed = result => {
+    try { return !!result && validManualCompletion(result, now, config ?? {}); }
+    catch { return false; }
+  };
+  const accountGroups = new Map((currentPlan?.accountGroups ?? []).map(group => [group.origin, group]));
+  function accountComplete(account, origin, expectedAccount) {
+    if (!account || account.origin && account.origin !== origin) return false;
+    const value = { ...account, origin };
+    try {
+      return (!expectedAccount || resultIdentity(value) === expectedAccount.identity
+        && normalizeReauthProvider(value.provider) === expectedAccount.provider && value.actionType === 'reauth')
+        && completed(value);
+    } catch { return false; }
+  }
+  function originComplete(origin) {
+    const result = results.get(origin), group = accountGroups.get(origin);
+    if (!completed(result)) return false;
+    if (!group) return true;
+    const accounts = result.accountResults ?? [result];
+    return Array.isArray(accounts) && accounts.length === group.accounts.length
+      && group.accounts.every(expectedAccount => accounts.filter(account => accountComplete(account, origin, expectedAccount)).length === 1);
+  }
   const abandoned = new Set(abandonment?.date === day ? (abandonment.origins ?? []).map(originOf).filter(Boolean) : []);
   function targetComplete(target) {
     const result = results.get(originOf(target.origin));
     if (!result) return false;
     const keys = target.accountKeys ?? (target.accountKey ? [target.accountKey] : null);
     if (keys?.length) return keys.every(key => {
-      const account = (result.accountResults ?? [result]).find(item => item.accountKey === key);
-      return completed(account && { ...account, origin: result.origin });
+      const accounts = (result.accountResults ?? [result]).filter(item => item.accountKey === key);
+      const group = accountGroups.get(result.origin);
+      const expectedAccount = group?.accounts.find(item => item.identity === resultIdentity({ origin: result.origin, accountKey: key }));
+      return accounts.length === 1 && (!group || expectedAccount)
+        && accountComplete(accounts[0], result.origin, expectedAccount)
+        && (!target.actionType || accounts[0].actionType === target.actionType);
     });
     if ((target.actionType ?? 'checkin') !== (result.actionType ?? 'checkin')) return false;
-    return completed(result);
+    return originComplete(result.origin);
   }
   const pendingTargets = document => (document?.targets ?? []).filter(target =>
     !targetComplete(target) && !abandoned.has(originOf(target.origin)));
@@ -81,22 +115,24 @@ export async function readCheckinFinalState(root, { now = new Date() } = {}) {
     const account = config?.agentrouterAccounts?.find(item => item.accountKey === request.accountKey);
     if (!account || !targetComplete({ origin: account.origin, accountKey: request.accountKey })) pendingRewardCount++;
   }
-  const remainingTargets = expected.filter(origin => !completed(results.get(origin)) && !abandoned.has(origin))
-    .map(origin => ({ origin, status: results.get(origin)?.status ?? 'missing' }));
+  const remainingTargets = expected.filter(origin => !originComplete(origin) && !abandoned.has(origin))
+    .map(origin => ({ origin, status: ['signed', 'already_signed'].includes(results.get(origin)?.status)
+      ? 'unconfirmed' : results.get(origin)?.status ?? 'missing' }));
   const activeSessionCount = [session, accountSession].filter(Boolean).length;
   const launchPending = !!launch && !['complete', 'completed', 'failed', 'closed', 'expired'].includes(launch.state);
   const reportFinal = current && report.runState === 'final' && report.isComplete === true
+    && report.scopeComplete !== false && Array.isArray(report.results)
     && Number.isFinite(Date.parse(report.finishedAt)) && Date.parse(report.finishedAt) <= now.getTime();
   const planMatches = !plan?.planFingerprint || !report?.planFingerprint || plan.planFingerprint === report.planFingerprint;
   const readyToFinish = !!(reportFinal && expected.length && planMatches && config && !readErrors.length
     && !activeSessionCount && !launchPending && !lock && !pendingHandoffCount && !pendingVerificationCount
     && !pendingRewardCount && !remainingTargets.length);
   return { checkedAt: now.toISOString(), runId: current ? report.runId : null, reportFinal,
-    planMatches, expectedCount: expected.length, completedCount: expected.filter(origin => completed(results.get(origin))).length,
-    abandonedCount: expected.filter(origin => !completed(results.get(origin)) && abandoned.has(origin)).length,
-    remainingTargets, activeSessionCount, launchPending, runInProgress: !!lock,
+    planMatches, expectedCount: expected.length, completedCount: expected.filter(originComplete).length,
+    abandonedCount: expected.filter(origin => !originComplete(origin) && abandoned.has(origin)).length,
+    remainingTargets, activeSessionCount, launchPending, runInProgress: !!lock, cleanupRequired: lock?.cleanupRequired === true,
     pendingHandoffCount, pendingVerificationCount, pendingRewardCount, readErrors,
-    readyToFinish, allCheckinsComplete: readyToFinish && expected.every(origin => completed(results.get(origin))) };
+    readyToFinish, allCheckinsComplete: readyToFinish && expected.every(originComplete) };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

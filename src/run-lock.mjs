@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { atomicWriteJson } from './security.mjs';
 
 const execFileAsync = promisify(execFile);
 const START_TIME_TOLERANCE_MS = 5000;
@@ -146,6 +147,9 @@ export async function acquireRunLock(lockPath, options = {}) {
       throw error;
     }
 
+    if (current.owner?.cleanupRequired === true) {
+      throw new Error('项目浏览器仍待清理，请先运行 Close-RecoveryBrowser.ps1 确认退出');
+    }
     if (!current.owner) {
       if (now() - current.stat.mtimeMs <= INCOMPLETE_LOCK_GRACE_MS) {
         throw new Error("已有一个签到任务正在启动");
@@ -167,8 +171,16 @@ export async function releaseRunLock(lease) {
   if (!lease?.lockPath || !lease?.owner) return false;
   return withLockGuard(lease.lockPath, async () => {
     const current = await fs.readFile(lease.lockPath, "utf8").then((text) => JSON.parse(text)).catch(() => null);
-    if (!sameLockOwner(lease.owner, current)) return false;
+    if (!sameLockOwner(lease.owner, current) || current.cleanupRequired === true) return false;
     await fs.rm(lease.lockPath, { force: true });
     return true;
+  }, () => Date.now());
+}
+
+export async function retainRunLockForCleanup(lease) {
+  return withLockGuard(lease.lockPath, async () => {
+    const current = await readLock(lease.lockPath);
+    if (!sameLockOwner(lease.owner, current.owner)) throw new Error('Cannot retain another run lock');
+    await atomicWriteJson(lease.lockPath, { ...current.owner, cleanupRequired: true });
   }, () => Date.now());
 }

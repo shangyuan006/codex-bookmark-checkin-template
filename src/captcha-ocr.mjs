@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import sharp from "sharp";
-import { createWorker, PSM } from "tesseract.js";
+import { PSM } from "tesseract.js";
+import { withOcrWorker } from './ocr-runtime.mjs';
 import { matchPixelFontGlyph } from "./pixel-font-ocr.mjs";
 import { recognizeGdGiantText } from './gd-font-ocr.mjs';
 
@@ -599,8 +600,7 @@ async function recognizeSegmentedCaptcha(input, worker, minLength, maxLength) {
 }
 
 export async function recognizeAlphanumericCaptcha(input, { minLength = 4, maxLength = 8 } = {}) {
-  const worker = await createWorker("eng", 1, { logger: () => {} });
-  try {
+  return withOcrWorker(async worker => {
     const segmentedRecognition = await recognizeSegmentedCaptcha(input, worker, minLength, maxLength);
     if (isReliableSegmentedCaptchaRecognition(segmentedRecognition, minLength, maxLength)) {
       return segmentedRecognition;
@@ -652,9 +652,7 @@ export async function recognizeAlphanumericCaptcha(input, { minLength = 4, maxLe
     }
     const lineRecognition = chooseAlphanumericCaptchaRecognition(results, minLength, maxLength);
     return lineRecognition;
-  } finally {
-    await worker.terminate();
-  }
+  });
 }
 
 export async function recognizeOpenCdCaptcha(input) {
@@ -662,8 +660,7 @@ export async function recognizeOpenCdCaptcha(input) {
   const { processed } = prepared;
   const fontRecognition = recognizeGdGiantText(prepared.cleaned, prepared.width, prepared.height);
   if (fontRecognition.fontDetected) return { ...fontRecognition, processed };
-  const worker = await createWorker("eng", 1, { logger: () => {} });
-  try {
+  return withOcrWorker(async worker => {
     await worker.setParameters({
       tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
       tessedit_pageseg_mode: PSM.SINGLE_LINE,
@@ -744,9 +741,7 @@ export async function recognizeOpenCdCaptcha(input) {
       };
     }
     return { code: null, rawCode: wholeCode, confidence: result.data.confidence, processed };
-  } finally {
-    await worker.terminate();
-  }
+  });
 }
 
 if (process.argv[1] && new URL(import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (value) => value.slice(1)) === process.argv[1].replace(/\\/g, "/")) {

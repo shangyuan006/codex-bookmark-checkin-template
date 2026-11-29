@@ -18,7 +18,7 @@ import { unsignedRecoveryReceipt, validStoredUnsignedRecovery } from './unsigned
 export const SUBMISSION_SCOPE = Symbol('submissionScope');
 const pageScopes = new WeakMap();
 export function attachSubmissionScope(page, scope) { if (scope) pageScopes.set(page,scope); else pageScopes.delete(page); }
-export async function beforePageSubmission(page) { await pageScopes.get(page)?.begin(); }
+export async function beforePageSubmission(page, details) { await pageScopes.get(page)?.begin(details); }
 export async function imageCaptchaRetryUsed(page) { return await pageScopes.get(page)?.imageCaptchaRetryUsed() ?? true; }
 export async function retryRejectedImageCaptcha(page, proof, rejection) {
   const scope = pageScopes.get(page);
@@ -358,9 +358,9 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
     // the journal lock. Original outcomes remain uncertain in their audit rows.
     async reserveUnsignedRecovery(result, { documentStartedAt } = {}) {
       if (intentId) throw new Error('A submission is already active');
-      const id = await change(journal => {
+      const reservation = await change(journal => {
         const at = now(), receipt = unsignedRecoveryReceipt(result, target, config, profileBinding, at);
-        const entries = blockingEntries(journal);
+        const { historical, current: entries } = partitionSubmissions(blockingEntries(journal), target, config, at);
         if (!receipt || entries.length !== 1 || !Number.isFinite(documentStartedAt)
           || entries.some(entry => entry.cycleId !== receipt.identity.cycleId
             || entry.profileBinding !== profileBinding || entry.accountFingerprint !== receipt.accountFingerprint
@@ -380,10 +380,11 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
           unsignedRecovery: { receipt, originalIntentIds: entries.map(entry => entry.id), originalOutcome: 'unknown' },
           history: [{ event: 'intent', at: at.toISOString() }, { event: 'verified_unsigned_recovery',
             receiptId: receipt.id, at: at.toISOString() }] });
-        return recoveryId;
+        return { id: recoveryId, priorIds: historical.map(entry => entry.id) };
       });
-      intentId = id;
-      return id;
+      intentId = reservation.id;
+      for (const id of reservation.priorIds) priorCycleEntries.add(id);
+      return intentId;
     },
     async imageCaptchaRetryUsed() {
       const cycle = evidenceBinding(target, config, now()).cycleId;
@@ -589,6 +590,8 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
           };
           entry.history.push({event:confirmed?'confirmed':'read_only_unconfirmed',at:now().toISOString(),
             status:/^[a-z_]{1,64}$/.test(result?.status??'')?result.status:'unknown',
+            ...(confirmed && sanitizeSubmissionDiagnostics(result.submissionDiagnostics)
+              ? { submissionDiagnostics: sanitizeSubmissionDiagnostics(result.submissionDiagnostics) } : {}),
             ...(!confirmed && !['signed','already_signed'].includes(result?.status) && result?.failureCode!=='submission_quarantined'
               ? {submissionObservation:submissionObservation(result)} : {}),
             evidenceSource:['page_text','status_endpoint','reward_log','user_rule','reauth_state'].includes(result?.evidence?.source)?result.evidence.source:null});

@@ -27,7 +27,22 @@ if (Test-Path -LiteralPath $statePath) {
         throw 'A different manual OAuth session is already tracked.'
     }
 }
-$processes = @(Get-CheckinManualSessionBrowserProcesses -Config $config -ProfilePath $profile -State $state)
+$identity = Resolve-CheckinNativeBrowserIdentity -Config $config -ProfilePath $profile -State $state
+if ($identity) {
+    if (-not $state.launchProcessStartedAt) {
+        $state | Add-Member -NotePropertyName launchProcessStartedAt -NotePropertyValue $state.processStartedAt
+    }
+    $state.pid = $identity.ProcessId
+    $state.processStartedAt = $identity.ProcessStartedAt
+    Write-AgentRouterProviderState -Path $sourcePath -State $state
+    if (Test-Path -LiteralPath $statePath) {
+        $tracked.pid = $state.pid
+        $tracked.processStartedAt = $state.processStartedAt
+        $tracked | Add-Member -NotePropertyName launchProcessStartedAt -NotePropertyValue $state.launchProcessStartedAt -Force
+        Write-AgentRouterProviderState -Path $statePath -State $tracked
+    }
+}
+$processes = if ($identity) { @(Get-CheckinManualSessionBrowserProcesses -Config $config -ProfilePath $profile -State $state) } else { @() }
 if ($processes.Count -eq 0) {
     # An empty matching set must not hide another process occupying the profile.
     if (@(Get-CheckinProfileBrowserProcesses -Config $config -ProfilePath $profile).Count -gt 0) {

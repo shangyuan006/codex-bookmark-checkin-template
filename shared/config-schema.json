@@ -1,0 +1,752 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Check-in runtime configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "configSchemaVersion": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "mobileFolderNames": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "targetFolderNames": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "containerFolderSelectors": {
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "bookmarkSourceName": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "additionalBookmarkSources": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "configuredTargets": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "disabledCheckinOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "minimumBookmarkTargetCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "quotaRequestRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "relatedCandidateUrls": {
+      "type": "object"
+    },
+    "logicalCheckinGroups": {
+      "type": "object"
+    },
+    "newApiCaptchaRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "newApiSignInRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "bearerCheckinRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "newApiCheckinOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "newApiAccountRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "ptPassiveReadRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "piggoCalendarRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "idleUnlockRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "unsignedSubmissionRecoveryRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "reuseConfirmedSubmissionReceipts": {
+      "type": "boolean"
+    },
+    "apiFirstOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "siteCycleRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "nativeOAuthCheckinOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "extendedDiscoveryOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "autoDetectOAuthOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "knownNoCheckinFeatureOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "knownNoCheckinRecheckHours": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "visitCheckinRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "visitCheckinWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "agentrouterAccounts": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "reauthCheckinRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "reauthLoginAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "reauthLoginRetryDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "preCheckinNavigationRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "navigationObservationRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "samePageManualCheckinRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "preCheckinDismissRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "challengeInteractionRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "cloudflareRecoveryRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "checkinCaptchaDialogRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "sequentialActionRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "dailyDashboardCheckinRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "nativeWafPreflightUrls": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "nativeChallengePreflight": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "oauthCallbackOriginAliases": {
+      "type": "object"
+    },
+    "oauthRedirectOverrides": {
+      "type": "object"
+    },
+    "oauthLoginUrls": {
+      "type": "object"
+    },
+    "savedLoginUrls": {
+      "type": "object"
+    },
+    "savedLoginFormRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "savedLoginSessionRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "automaticOAuthProviders": {
+      "type": "object"
+    },
+    "protectedCredentialOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "protectedLoginVerificationPaths": {
+      "type": "object"
+    },
+    "attentionPreferredOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "autoDetectLinuxDoOAuth": {
+      "type": "boolean"
+    },
+    "autoAcceptUpdatedTermsOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "autoClickTurnstileOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "manualChallengeOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "calendarDayCheckinOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "calendarDayCheckinPaths": {
+      "type": "object"
+    },
+    "calendarDayCheckinWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "autoClickHcaptchaOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "syncSavedLoginOrigins": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "syncBookmarkSavedLogins": {
+      "type": "boolean"
+    },
+    "qaMaxQuestionChanges": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "qaWebSearchEnabled": {
+      "type": "boolean"
+    },
+    "qaWebSearchUrl": {
+      "type": "string",
+      "format": "url"
+    },
+    "qaWebSearchTimeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "qaChangeButtonTexts": {
+      "type": "array",
+      "maxItems": 10000
+    },
+    "checkinMessage": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "u2Message": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "headless": {
+      "type": "boolean"
+    },
+    "backgroundWindowMode": {
+      "type": "string",
+      "enum": [
+        "offscreen",
+        "visible",
+        "default"
+      ]
+    },
+    "disableOptimizationGuideOnDeviceModel": {
+      "type": "boolean"
+    },
+    "schedule": {
+      "type": "string",
+      "format": "time"
+    },
+    "navigationTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 604800000
+    },
+    "targetTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 604800000
+    },
+    "cloudflareWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "checkinStateWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "checkinStatePollMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 604800000
+    },
+    "checkinActionDiscoveryWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "checkinActionDiscoveryPollMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 604800000
+    },
+    "actionWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "retryCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "retryDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "deferredRetryDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "upstreamUnavailableMaxDailyAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "upstreamUnavailableLateRetryTime": {
+      "type": "string",
+      "format": "time"
+    },
+    "upstreamFailureGroupMaxDailyAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "upstreamFailureGroups": {
+      "type": "object"
+    },
+    "oauthUpstreamProviders": {
+      "type": "object"
+    },
+    "rateLimitRetryDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "rateLimitMaxDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "rateLimitMaxDailyAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "rateLimitNextDayTime": {
+      "type": "string",
+      "format": "time"
+    },
+    "challengeRetryDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "challengeRetryMaxDailyAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "loginRetryDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "loginRetryMaxDailyAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "recoveryRounds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "recoveryDelaysMs": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 604800000
+      }
+    },
+    "taskRunAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "taskRetryDelayMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "taskTimeoutMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "taskRuntimeBufferMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "runMutexName": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "schedulerFailureRetryMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "schedulerMaxDailyAttempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "schedulerProbeIntervalMinutes": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 180
+    },
+    "failureScreenshots": {
+      "type": "boolean"
+    },
+    "logRetentionDays": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "notification": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "command"
+          ]
+        },
+        "executable": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "array"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "retryBaseMinutes": {
+          "type": "integer"
+        },
+        "retryMaxMinutes": {
+          "type": "integer"
+        },
+        "outboxMaxItems": {
+          "type": "integer"
+        },
+        "outboxRetentionDays": {
+          "type": "integer"
+        },
+        "timeoutSeconds": {
+          "type": "integer"
+        }
+      }
+    },
+    "browserDisplayName": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "browserProcessName": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "nodeExecutable": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "powershellExecutable": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "pythonExecutable": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "sourceProfileDirectory": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "sourceUserDataDir": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "schedulerTaskName": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "schedulerRunKeyName": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "browserExecutable": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "chromeExecutable": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "browser": {
+      "type": "string",
+      "enum": [
+        "edge",
+        "chrome",
+        "auto",
+        "Edge",
+        "Chrome",
+        "Auto"
+      ]
+    },
+    "automationUserDataDir": {
+      "type": "string",
+      "format": "project-profile",
+      "maxLength": 4096
+    },
+    "bookmarksPath": {
+      "type": [
+        "string",
+        "array"
+      ]
+    },
+    "manualCheckinRouteRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "preHandoffReadOnlyRecheckRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
+    "linuxDoLoginRecovery": {
+      "type": "object"
+    },
+    "newApiFeatureStatusOrigins": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "origin"
+      }
+    },
+    "_meta": {
+      "type": "object"
+    },
+    "actionTimeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "dailyFormReadinessWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "dailyFormWaitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    },
+    "loginRecoveryCheckinRetryDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800000
+    }
+  }
+}

@@ -4,7 +4,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { publicBookmarkReport } from "./bookmarks.mjs";
-import { launchAutomationContext, processTarget } from "./browser.mjs";
+import { launchAutomationContext } from "./automation-browser.mjs";
+import { processTarget } from "./browser.mjs";
 import { readEffectiveBookmarkPlan } from "./effective-bookmark-plan.mjs";
 import { buildCurrentPlan } from "./current-plan.mjs";
 import { logicalCompletionKey } from "./logical-checkin.mjs";
@@ -65,13 +66,12 @@ import { normalizeBoundEvidenceResult } from './checkin-evidence.mjs';
 import { recheckBeforeManualHandoff } from './pre-handoff-recheck.mjs';
 import { applyTodayAbandonment, readTodayAbandonment } from './manual-abandonment.mjs';
 import { captureRuntimeCode } from './runtime-integrity.mjs';
+import { loadRuntimeConfig } from './runtime-config.mjs';
 
 const sourceDirectory = path.dirname(fileURLToPath(import.meta.url));
 const rootDirectory = path.dirname(sourceDirectory);
 const execFileAsync = promisify(execFile);
-const config = JSON.parse(await fs.readFile(path.join(rootDirectory, "config", "config.json"), "utf8"));
-// Runtime-only path: never copy a private journal into public configuration.
-config.submissionJournalPath = path.join(rootDirectory,'data','submission-journal.json');
+const config = await loadRuntimeConfig(rootDirectory);
 for (const origin of Object.keys(config.siteCycleRules ?? {})) {
   checkinCycle(origin, config);
   if (config.reauthCheckinRules?.[origin]) throw new Error('Custom cycles currently support ordinary sites; reauth accounts retain their existing daily recovery contract');

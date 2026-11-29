@@ -18,6 +18,24 @@
     throw "未找到运行时：$($CommandNames -join ', ')"
 }
 
+function Set-CheckinProcessArguments([Diagnostics.ProcessStartInfo]$StartInfo, [string[]]$Values) {
+    if ($null -ne $StartInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($value in $Values) { [void]$StartInfo.ArgumentList.Add($value) }
+    } else {
+        # Windows command-line quoting, including embedded quotes and trailing slashes.
+        $StartInfo.Arguments = (@($Values | ForEach-Object {
+            '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+        })) -join ' '
+    }
+}
+
+function Stop-CheckinHelperProcess([Diagnostics.Process]$Process) {
+    if (-not $Process -or $Process.HasExited) { return }
+    if ([Diagnostics.Process].GetMethod('Kill', [type[]]@([bool]))) { $Process.Kill($true) }
+    else { $Process.Kill() }
+    if (-not $Process.WaitForExit(5000)) { throw 'Helper did not exit' }
+}
+
 function Resolve-CheckinNode {
     param($Config)
     return Resolve-CheckinExecutable -Configured ([string]$Config.nodeExecutable) -CommandNames @('node.exe', 'node')
@@ -299,6 +317,51 @@ function Get-CheckinAutomationBrowserProcesses {
 
     $profilePath = [System.IO.Path]::GetFullPath([string]$Config.automationUserDataDir)
     return @(Get-CheckinProfileBrowserProcesses -Config $Config -ProfilePath $profilePath)
+}
+
+function Resolve-CheckinNativeBrowserIdentity {
+    param($Config, [string]$ProfilePath, $State, [switch]$WaitForLaunch,
+        [ValidateRange(0, 15)][int]$TimeoutSeconds = 5)
+
+    $referenceStart = if ($State.launchProcessStartedAt) { $State.launchProcessStartedAt } else { $State.processStartedAt }
+    $referenceStart = ConvertTo-CheckinUtcDateTime $referenceStart
+    if (-not $referenceStart -or [string]$State.launchMarker -notmatch '^[a-f0-9]{32}$' `
+        -or [int]$State.nativeDebugPort -lt 1024 -or [int]$State.nativeDebugPort -gt 65535 `
+        -or -not [string]::Equals([IO.Path]::GetFullPath([string]$State.profile),
+            [IO.Path]::GetFullPath($ProfilePath), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Invalid native browser launch identity.'
+    }
+    $deadline = [datetime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $stableIdentity = $null
+    do {
+        $inventory = @(Get-CheckinProfileBrowserProcesses -Config $Config -ProfilePath $ProfilePath)
+        if ($inventory.Count -eq 0 -and -not $WaitForLaunch) { return $null }
+        $roots = @($inventory | Where-Object { $_.CommandLine -notmatch '(?:^|\s)"?--type=' })
+        $candidate = $null
+        if ($roots.Count -eq 1) {
+            $line = [string]$roots[0].CommandLine
+            $markers = [regex]::Matches($line, '(?:^|\s)--checkin-launch=([^\s]+)(?=\s|$)')
+            $ports = [regex]::Matches($line, '(?:^|\s)--remote-debugging-port=([^\s]+)(?=\s|$)')
+            $addresses = [regex]::Matches($line, '(?:^|\s)--remote-debugging-address=([^\s]+)(?=\s|$)')
+            if ($markers.Count -eq 1 -and $markers[0].Groups[1].Value -ceq [string]$State.launchMarker `
+                -and $ports.Count -eq 1 -and $ports[0].Groups[1].Value -ceq [string]$State.nativeDebugPort `
+                -and $addresses.Count -eq 1 -and $addresses[0].Groups[1].Value -ceq '127.0.0.1') {
+                $process = Get-Process -Id ([int]$roots[0].ProcessId) -ErrorAction SilentlyContinue
+                if (Test-CheckinProcessStartIdentity $process $referenceStart -ToleranceSeconds 5) {
+                    $candidate = [pscustomobject]@{ ProcessId = [int]$process.Id
+                        ProcessStartedAt = $process.StartTime.ToUniversalTime().ToString('o') }
+                }
+            }
+        }
+        # Two inventories must agree, including the start time, before a
+        # launcher PID can be replaced. Never select an arbitrary profile user.
+        $key = if ($candidate) { "$($candidate.ProcessId)|$($candidate.ProcessStartedAt)" } else { $null }
+        if ($key -and $key -ceq $stableIdentity) { return $candidate }
+        $stableIdentity = $key
+        if ([datetime]::UtcNow -ge $deadline) { break }
+        Start-Sleep -Milliseconds 250
+    } while ($true)
+    return $null
 }
 
 function Get-CheckinManualSessionBrowserProcesses {

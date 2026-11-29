@@ -3,7 +3,8 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { findBookmarkTarget } from "./bookmarks.mjs";
-import { launchAutomationContext, dismissConfiguredPreCheckinOverlay } from "./browser.mjs";
+import { launchAutomationContext } from "./automation-browser.mjs";
+import { dismissConfiguredPreCheckinOverlay } from "./browser.mjs";
 import { expandSavedPasswordLogin } from "./login-form.mjs";
 import { acceptConfiguredLoginTerms, waitForLoginSubmitEnabled } from "./protected-login-flow.mjs";
 import {

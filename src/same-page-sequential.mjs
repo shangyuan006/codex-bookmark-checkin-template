@@ -9,6 +9,7 @@ import { assertBookmarkNavigation, safeLogUrl } from './security.mjs';
 import { sequentialVerificationRecoveryKey, exactVerificationRejection, frozenSequentialRejection } from './sequential-verification-recovery.mjs';
 import { piggoCalendarRule, readPiggoCalendarState } from './piggo-calendar.mjs';
 import { unsignedRecoveryPolicy } from './unsigned-recovery.mjs';
+import { resumeConfiguredIdleUnlock } from './idle-unlock.mjs';
 
 export function samePageSequentialStep(target, config, rule) {
   if (!rule.sequentialActionType) return null;
@@ -34,7 +35,7 @@ async function readSamePageUnsignedEvidence(page, target, config, step, readEvid
   if (!step.dailyCheckin || url !== step.url) return null;
   const before = await readEvidence(page, step, 'before');
   if (page.url() !== url || before.done || before.state?.status !== 'ready' || before.state.unresolvedChallenge) return null;
-  const status = step.statusCheck ? await readSequentialStatus(page.request, step.statusCheck) : null;
+  const status = step.statusCheck ? await readSequentialStatus(page.request, step.statusCheck, { page, target, config }) : null;
   if (page.url() !== url || status && status.status !== 'not_signed') return null;
   if (!status && before.explicitDailyUnsigned !== true) return null;
   return dailyReadinessEvidence(target, config, { source: status ? 'status_endpoint' : 'page_text',
@@ -44,6 +45,8 @@ async function readSamePageUnsignedEvidence(page, target, config, step, readEvid
 // Attaches to the logged-in document. This runner must never navigate, reload,
 // close the page, or install an abort route over a site's pending captcha replay.
 export async function continueNativeSamePage(page, target, config, { readOnly = false, continuationOnly = false,
+  deferCalendarProbe = false,
+  nativeDebugPort,
   waitMs = 45_000, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
   advanceChallenge, readEvidence = readConfiguredSequentialStepEvidence, readReady = readSamePageReadiness,
   clickAction = clickConfiguredSequentialAction, dismiss = dismissConfiguredPreCheckinOverlay } = {}) {
@@ -54,18 +57,34 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
   const rule = { ...rawRule, actionName: step.actionTexts[0], actionTextPattern: step.actionTextPattern };
   const readSubmissionReady = createSamePageReadinessReader(page, target, rule, { readReady, now });
   const actionTarget = { ...target, actionType: step.actionType };
+  const idleUnlockDiagnostics = await resumeConfiguredIdleUnlock(page, target, config, {
+    nativeDebugPort, allowSubmit: !readOnly && !continuationOnly,
+  });
   const scope = createSubmissionScope(config.submissionJournalPath, actionTarget, config);
   const calendarEnabled = !!piggoCalendarRule(actionTarget, config);
-  const readCalendar = () => readPiggoCalendarState(page.context(), actionTarget, config, { retainedPage: page });
-  let calendar = calendarEnabled ? await readCalendar() : null;
+  let calendarProbe;
+  const readCalendar = async () => {
+    const observed = await readPiggoCalendarState(page.context(), actionTarget, config, { retainedPage: page });
+    calendarProbe = { checkedAt: new Date().toISOString(), status: observed?.status ?? 'unconfirmed' };
+    return observed;
+  };
+  const currentEntries = partitionSubmissions(await scope.pending(), actionTarget, config).current;
+  const fingerprints = new Set(currentEntries.map(entry => entry.accountFingerprint).filter(value => /^[a-f0-9]{64}$/.test(value ?? '')));
+  const retainedFingerprint = fingerprints.size === 1 ? [...fingerprints][0] : null;
+  // Only an observer of an already bound pending action may defer its periodic
+  // probe. Neither this hint nor a previous negative result permits a click.
+  const deferredProbe = calendarEnabled && readOnly && continuationOnly && deferCalendarProbe && retainedFingerprint;
+  let calendar = calendarEnabled && !deferredProbe ? await readCalendar() : null;
   const calendarResult = async observed => {
     await scope.observe(observed);
-    return samePageSequentialResult(reconcileSubmissionResult(observed, await scope.allPending(), actionTarget, config), target, config, step);
+    return samePageSequentialResult({ ...reconcileSubmissionResult(observed, await scope.allPending(), actionTarget, config),
+      ...(calendarProbe ? { calendarProbe } : {}),
+      ...(idleUnlockDiagnostics ? { idleUnlockDiagnostics } : {}) }, target, config, step);
   };
-  if (calendarEnabled && calendar?.status !== 'not_signed') return calendarResult(calendar);
+  if (calendarEnabled && !deferredProbe && calendar?.status !== 'not_signed') return calendarResult(calendar);
   let unsignedRecoveryReserved = false;
   if (calendarEnabled && !readOnly && !continuationOnly && unsignedRecoveryPolicy(actionTarget, config)) {
-    const entries = await scope.pending();
+    const { current: entries } = partitionSubmissions(await scope.pending(), actionTarget, config);
     const documentStartedAt = await page.evaluate(() => performance.timeOrigin).catch(() => null);
     const ready = await readSubmissionReady();
     if (entries.length === 1 && entries[0].cycleId === calendar.evidence.binding.cycleId
@@ -111,7 +130,8 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
   const blocked = remaining.length > 0 && !unsignedRecoveryReserved;
   const currentPending = partitionSubmissions(remaining, actionTarget, config).current.length > 0;
   let watcher = watchConfiguredSequentialResponses(page, step, target.origin);
-  const verification = watchVerificationDiagnostics(page, { now, watchdogMs: Number(rule.verificationTimeoutMs) || 0 });
+  const verification = watchVerificationDiagnostics(page, { now, watchdogMs: Number(rule.verificationTimeoutMs) || 0,
+    provider: rule.verificationProvider ?? 'cloudflare' });
   const deadline = now() + Math.max(500, Math.min(120_000, waitMs));
   let intentReserved = currentPending, progress = {}, challengeAttempted = false, actionDiagnostics = null;
   let challengeStartedAt = null, challengeProbes = 0;
@@ -140,7 +160,8 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
       readReady: async () => {
         const readiness = await readSubmissionReady();
         verification.observeReadiness(readiness);
-        if (!readOnly && !continuationOnly && rule.nativeClickChallenge === true && readiness.widgetPresent
+        if (!readOnly && !continuationOnly && rule.verificationProvider !== 'aliyun'
+          && rule.nativeClickChallenge === true && readiness.widgetPresent
           && !readiness.responseReady && !challengeAttempted && advanceChallenge) {
           challengeStartedAt ??= now();
           const budget = Math.max(1000, Math.min(30_000, Number(rule.verificationTimeoutMs) || 12_000));
@@ -221,16 +242,24 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
         verificationRetryCount: Number(verificationRetried) }),
       onStage: async value => { progress = value; },
     });
-    if (calendarEnabled) {
+    // A page completion or a newly observed write response always gets a fresh
+    // authority check. Idle read-only passes do not query the calendar twice.
+    const needsFinalCalendar = calendarEnabled && (!readOnly || ['signed', 'already_signed'].includes(result.status)
+      || result.submissionDiagnostics?.submissionResponseCount > 0);
+    if (needsFinalCalendar) {
       const finalCalendar = await readCalendar();
+      const expectedFingerprint = calendar?.accountFingerprint ?? retainedFingerprint;
       if (['signed', 'already_signed'].includes(finalCalendar?.status)
-        && finalCalendar.accountFingerprint === calendar?.accountFingerprint) result = { ...result, ...finalCalendar };
+        && finalCalendar.accountFingerprint === expectedFingerprint) result = { ...result, ...finalCalendar };
       else if (['signed', 'already_signed'].includes(result.status)) result = { ...result, status: 'unconfirmed',
         failureCode: 'piggo_calendar_unconfirmed', reason: '页面文字已变化，但当日日历接口尚未确认签到完成' };
     }
     const complete = ['signed', 'already_signed'].includes(result.status);
     if (!complete && progress.readiness?.pageStatus === 'login_required') result = { ...result,
       status: 'login_required', failureCode: 'same_page_login_required', reason: '原签到标签已返回登录表单，需要恢复登录' };
+    else if (!complete && rule.verificationProvider === 'aliyun' && progress.readiness?.widgetPresent) result = { ...result,
+      failureCode: 'same_page_aliyun_verification_required',
+      reason: '阿里云滑块验证尚未通过，保留原页面等待人工验证，通过后由站点自动续交签到' };
     else if (!complete && !result.failureCode) result = { ...result,
       failureCode: progress.readiness?.widgetPresent || samePageVerificationPending(result.submissionDiagnostics, rule) ? 'same_page_verification_unresolved'
         : progress.readiness?.pageStatus === 'login_required' ? 'same_page_login_required' : 'same_page_completion_unconfirmed' };
@@ -239,6 +268,8 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
     result = bindSuccessEvidence({ ...result, origin: target.origin, url: safeLogUrl(page.url()), retryable: false,
       actionAttempted: currentCycleSubmissionAttempted, submissionAttempted: currentCycleSubmissionAttempted,
       currentCycleSubmissionAttempted, samePageStage: progress.stage, readiness: progress.readiness,
+      ...(calendarProbe ? { calendarProbe } : {}),
+      ...(idleUnlockDiagnostics ? { idleUnlockDiagnostics } : {}),
       ...(verificationRecoveryDiagnostics ? { verificationRecoveryDiagnostics } : {}),
       ...(calendar?.accountFingerprint ? { accountFingerprint: calendar.accountFingerprint } : {}),
       ...(complete ? { evidence: result.evidence ?? successEvidence('page_text', 'sequential_step_confirmed') } : {}) }, actionTarget, config);

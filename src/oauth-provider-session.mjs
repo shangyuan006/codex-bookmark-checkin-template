@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBookmarkTarget } from "./bookmarks.mjs";
-import { launchAutomationContext } from "./browser.mjs";
+import { launchAutomationContext } from "./automation-browser.mjs";
 import { normalizeReauthProvider } from "./result-identity.mjs";
 import { writeLinuxDoProbeDiagnostic } from "./linuxdo-probe-diagnostics.mjs";
 

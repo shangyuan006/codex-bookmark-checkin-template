@@ -109,12 +109,16 @@ for (const outcome of ['confirmed', 'pending', 'promotion_interrupted', 'wrong_p
   await fs.writeFile(path.join(dir, 'tmp/agentrouter-native-state.json'), JSON.stringify({ schemaVersion: 1,
     stage: 'automatic_native', accountKey: 'linuxdo', profile, pid: 123, launchMarker: marker,
     processStartedAt: '2026-01-01T00:00:00Z', nativeDebugPort: 23456 }));
-  await fs.writeFile(path.join(dir, 'scripts/Resolve-Runtime.ps1'), `
+  await fs.copyFile(path.join(root, 'scripts/Resolve-Runtime.ps1'), path.join(dir, 'scripts/Resolve-Runtime.ps1'));
+  await fs.appendFile(path.join(dir, 'scripts/Resolve-Runtime.ps1'), `
 function Resolve-CheckinNode { param($Config) ${quote(process.execPath)} }
+function Get-CheckinProfileBrowserProcesses { param($Config,$ProfilePath)
+  [pscustomobject]@{ProcessId=123;CommandLine='--checkin-launch=${marker} --remote-debugging-port=${outcome === 'wrong_port' ? 34567 : 23456} --remote-debugging-address=127.0.0.1'}
+}
 function Get-CheckinManualSessionBrowserProcesses { param($Config,$ProfilePath,$State)
   [pscustomobject]@{ProcessId=123;CommandLine='--checkin-launch=${marker} --remote-debugging-port=${outcome === 'wrong_port' ? 34567 : 23456}'}
 }
-function Get-Process { param($Id,$ErrorAction) [pscustomobject]@{Id=123} }
+function Get-Process { param($Id,$ErrorAction) [pscustomobject]@{Id=123;StartTime=[datetime]'2026-01-01T00:00:00Z'} }
 function Test-CheckinProcessStartIdentity { param($Process,$RecordedStart) $${outcome === 'wrong_start' ? 'false' : 'true'} }
 function Wait-CheckinVisibleBrowserWindow { param($Config,$ProfilePath,$LaunchMarker)
   ${outcome === 'promotion_interrupted' ? "throw 'visibility unknown'" : '[pscustomobject]@{ProcessId=123}'}
@@ -169,20 +173,22 @@ for (const mode of ['closed', 'inventory_failed', 'launch_failed']) test(`automa
     origin: 'https://agentrouter.org', accountKey: 'linuxdo', provider: 'LinuxDO',
     linuxDoSessionStrategy: 'target_oauth', automationUserDataDir: 'data/profile',
   }] }));
-  await fs.writeFile(path.join(dir, 'scripts/Resolve-Runtime.ps1'), `
+  await fs.copyFile(path.join(root, 'scripts/Resolve-Runtime.ps1'), path.join(dir, 'scripts/Resolve-Runtime.ps1'));
+  await fs.appendFile(path.join(dir, 'scripts/Resolve-Runtime.ps1'), `
 function Resolve-CheckinNode {param($Config) ${quote(process.execPath)}}
 function Resolve-CheckinBrowser {param($Config) @{Executable='fixture'}}
 function Get-CheckinProfileBrowserProcesses {param($Config,$ProfilePath)
-  if($global:owned){[pscustomobject]@{ProcessId=123}}
+  if($global:owned){[pscustomobject]@{ProcessId=123;CommandLine=$script:fixtureArguments}}
 }
 function Start-Process {param($FilePath,$ArgumentList,$WindowStyle,[switch]$PassThru)
+  $script:fixtureArguments=$ArgumentList -join ' '
   ${mode === 'launch_failed' ? "throw 'launch failed'" : "$global:owned=$true; [pscustomobject]@{Id=123;StartTime=[datetime]'2026-01-01T00:00:00Z'}"}
 }
 function Get-CheckinManualSessionBrowserProcesses {param($Config,$ProfilePath,$State)
   ${mode === 'inventory_failed' ? "throw 'inventory unknown'" : '[pscustomobject]@{ProcessId=123}'}
 }
 function Get-Process {param($Id,$ErrorAction)
-  $p=[pscustomobject]@{Id=123};$p|Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value {$global:owned=$false;return $true};$p
+  $p=[pscustomobject]@{Id=123;StartTime=[datetime]'2026-01-01T00:00:00Z'};$p|Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value {$global:owned=$false;return $true};$p
 }
 `);
   await fs.writeFile(path.join(dir, 'src/prepare-native-browser-profile.mjs'), '');

@@ -1,4 +1,5 @@
 import { recognizeAlphanumericCaptcha } from './captcha-ocr.mjs';
+import { ocrFailureResult } from './ocr-runtime.mjs';
 
 // The adapter supplies the exact response path and completion reader. Keep
 // response bodies and recognized characters in memory only.
@@ -35,7 +36,9 @@ export async function submitImageCaptcha(page, { image, input, submit, origin, r
   };
   const failedHandler = request => { if (matches(request)) requestFailed = true; };
   const finish = result => ({ ...result, captchaDiagnostics: { ...diagnostics } });
-  const recognition = await recognize(await readImage(image), { minLength: length, maxLength: length });
+  let recognition;
+  try { recognition = await recognize(await readImage(image), { minLength: length, maxLength: length }); }
+  catch (error) { const failure = ocrFailureResult(error); if (failure) return finish(failure); throw error; }
   diagnostics.recognizedLength = String(recognition?.code ?? '').length;
   diagnostics.recognitionConfidence = Math.max(0, Math.min(100, Math.round(Number(recognition?.confidence) || 0)));
   if (!new RegExp(`^[A-Z0-9]{${length}}$`).test(recognition?.code ?? '')

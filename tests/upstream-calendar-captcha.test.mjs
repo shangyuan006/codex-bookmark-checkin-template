@@ -79,6 +79,32 @@ test('unknown recovery reserves once under lock and keeps the original outcome',
   await assert.rejects(restarted.reserveUnsignedRecovery(unsigned(config), { documentStartedAt: at.getTime() - 500 }));
 });
 
+test('historical unknown entries do not block one bound current-cycle recovery after restart', async t => {
+  const { config } = await fixture(t);
+  config.sequentialActionRules = { [origin]: { steps: [{ url: origin + '/calendar', actionTexts: ['签到'],
+    actionType: 'daily_checkin', dailyCheckin: true }] } };
+  const historical = createSubmissionScope(config.submissionJournalPath, target, config,
+    { now: () => new Date(at.getTime() - 86400000) });
+  await historical.begin(); await historical.observe({ status: 'unconfirmed' });
+  const current = createSubmissionScope(config.submissionJournalPath, target, config,
+    { now: () => new Date(at.getTime() - 1000) });
+  await current.prepareNewCycleAfterVerifiedReadiness(unsigned(config, new Date(at.getTime() - 1000)));
+  await current.begin({ accountFingerprint });
+  const before = await readSubmissionJournal(config.submissionJournalPath);
+  const originalHistory = structuredClone(before.entries[0]);
+  const restarted = createSubmissionScope(config.submissionJournalPath, target, config, { now: () => at });
+  await restarted.reserveUnsignedRecovery(unsigned(config), { documentStartedAt: at.getTime() - 500 });
+  assert.equal((await restarted.pending()).length, 1);
+  await restarted.begin();
+  const saved = await readSubmissionJournal(config.submissionJournalPath);
+  assert.deepEqual(saved.entries[0], originalHistory);
+  assert.equal(saved.entries[1].state, 'intent');
+  assert.deepEqual(saved.entries[2].unsignedRecovery.originalIntentIds, [saved.entries[1].id]);
+  assert.equal(saved.entries.length, 3);
+  await assert.rejects(createSubmissionScope(config.submissionJournalPath, target, config, { now: () => at })
+    .reserveUnsignedRecovery(unsigned(config), { documentStartedAt: at.getTime() - 500 }));
+});
+
 for (const scenario of ['unbound_old_intent', 'wrong_account', 'wrong_profile', 'wrong_cycle', 'stale', 'future',
   'wrong_day', 'page_text', 'old_document', 'old_passive_document', 'no_opt_in', 'wrong_reader', 'multiple']) {
   test(`unsigned recovery retains protection: ${scenario}`, async t => {
@@ -178,6 +204,37 @@ async function browserContext(t) {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   const context = await browser.newContext(); t.after(() => browser.close()); return context;
 }
+
+test('PigGo passive reader waits for a slow calendar response body within its budget', async () => {
+  const frame = {}, listeners = new Map();
+  let closed = false, currentUrl = 'about:blank';
+  const response = (endpoint, data, wait = 0) => ({
+    url: () => origin + endpoint,
+    request: () => ({ method: () => 'GET', frame: () => frame }),
+    status: () => 200, headers: () => ({ date: at.toUTCString() }),
+    fromServiceWorker: () => false,
+    text: async () => {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      return JSON.stringify(data);
+    },
+  });
+  const page = {
+    mainFrame: () => frame, on: (name, callback) => listeners.set(name, callback),
+    off: name => listeners.delete(name), route: async () => {}, url: () => currentUrl,
+    goto: async url => {
+      currentUrl = url;
+      listeners.get('response')(response('/v1/web/me', envelope({ user: { id: 7 } })));
+      listeners.get('response')(response('/v1/web/calendar?year=2026&month=11&day=23', calendar('checked'), 6000));
+    },
+    evaluate: async () => at.getTime() - 100, close: async () => { closed = true; },
+  };
+  const context = { newPage: async () => page,
+    newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) };
+  const result = await readPiggoCalendarState(context, target, enabled(), { now: () => at, timeoutMs: 15000 });
+  assert.equal(result.status, 'already_signed');
+  assert.equal(result.evidence.outcome, 'piggo_calendar_signed');
+  assert.equal(closed, true);
+});
 
 for (const scenario of ['signed', 'unsigned', 'locked', 'login', 'stale', 'wrong_date', 'wrong_account', 'no_me']) {
   test(`PigGo passive browser contract: ${scenario}`, { skip: !browserFixtures }, async t => {

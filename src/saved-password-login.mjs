@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBookmarkTarget } from "./bookmarks.mjs";
-import { launchAutomationContext } from "./browser.mjs";
+import { launchAutomationContext } from "./automation-browser.mjs";
 import { acceptConfiguredLoginTerms, waitForLoginSubmitEnabled } from "./protected-login-flow.mjs";
 import { expandSavedPasswordLogin } from "./login-form.mjs";
 import { verifyConfiguredSavedLoginSession } from "./saved-login-session.mjs";

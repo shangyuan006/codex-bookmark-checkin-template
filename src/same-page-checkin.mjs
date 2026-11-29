@@ -10,6 +10,9 @@ export function getSamePageManualRule(target, config) {
       || typeof raw.sequentialActionType === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(raw.sequentialActionType))) {
     throw new Error("Same-page manual check-in requires an exact path and explicit controls");
   }
+  if (raw.verificationProvider != null && !['cloudflare', 'aliyun'].includes(raw.verificationProvider)) {
+    throw new Error('Unsupported same-page verification provider');
+  }
   return { ...raw, attentionAfterMs: Math.max(1000, Math.min(600_000, Number(raw.attentionAfterMs) || 120_000)) };
 }
 
@@ -76,6 +79,21 @@ export async function readSamePageReadiness(page, target, rule) {
       (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && String(element.value).trim().length > 0),
     responseFieldPresent: document.querySelector(responseSelector) !== null,
   }), rule);
+  if (rule.verificationProvider === 'aliyun') {
+    response.verificationStage = await page.evaluate(selector => {
+      const visible = element => { const r=element.getBoundingClientRect(),s=getComputedStyle(element);
+        return r.width>0 && r.height>0 && s.display!=='none' && s.visibility!=='hidden'; };
+      const hosts=[...document.querySelectorAll(selector)].filter(visible);
+      if (!hosts.length) return 'absent';
+      const text=hosts.map(element=>element.innerText ?? '').join(' ').slice(0,3000);
+      if (/验证失败|验证错误|请重试|重试验证|已过期/.test(text)) return 'rejected';
+      if (/验证成功|验证通过/.test(text)) return 'passed';
+      if (/验证中|正在验证|加载中/.test(text)) return 'checking';
+      if (/拖动|滑动|拼图|图块/.test(text)) return 'awaiting_drag';
+      if (/点击.*验证|点击.*开始/.test(text)) return 'awaiting_trigger';
+      return 'visible_unknown';
+    },rule.widgetSelector);
+  }
   const action = samePageActionLocator(page, rule);
   const actionCount = await action.count();
   const buttonVisible = actionCount === 1 && await action.isVisible();
@@ -99,7 +117,9 @@ export async function readSamePageReadiness(page, target, rule) {
           && [...form.elements].every(e => e.type === 'hidden' || e === element) };
     }, rule.expectedPath);
   }
-  return { ...response, ...absence, actionCount, buttonVisible, buttonEnabled, buttonReady: buttonEnabled && page.url() === url,
+  return { ...response, ...absence, actionCount, buttonVisible, buttonEnabled,
+    ...(rule.verificationProvider ? { verificationProvider: rule.verificationProvider } : {}),
+    buttonReady: buttonEnabled && page.url() === url,
     pageStatus: !buttonVisible ? 'action_not_found' : !buttonEnabled ? 'button_disabled'
       : response.widgetPresent && !response.responseReady ? 'verification_required' : 'ready' };
 }
@@ -182,7 +202,8 @@ export async function continueCheckinOnSamePage({ readState, readReady, submit, 
         await stage("completed");
         return finish(state);
       }
-      if (isClosed() || await shouldClose()) break;
+      if (isClosed()) break;
+      if (await shouldClose()) return finish({ status: 'unconfirmed', reason: stopReason });
       // Keep observing controls after an attempted click; a stale pre-click
       // readiness snapshot cannot describe the page the user is looking at.
       const readiness = { ...await readReady(), ...(['login_required', 'deferred'].includes(state?.status)

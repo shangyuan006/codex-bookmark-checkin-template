@@ -13,6 +13,8 @@
     "src/checkin-final-state.mjs",
     "src/unknown-summary.mjs",
     "src/preflight.mjs",
+    "src/runtime-config.mjs",
+    "src/ocr-runtime.mjs",
     "src/inspect-target.mjs",
     "src/checkin-api.mjs",
     "src/search-site-checkin.mjs",
@@ -36,6 +38,7 @@
     "scripts/Clear-AutomationChromeCache.ps1",
     "scripts/Set-TodayAbandonment.ps1",
     "scripts/Set-ProtectedSiteCredential.ps1",
+    "scripts/Set-PrivateRuntimePermissions.ps1",
     "scripts/Test-AgentRouterLinuxDoTurnstile.ps1",
     "scripts/generate-checkin-contract.mjs"
   ],

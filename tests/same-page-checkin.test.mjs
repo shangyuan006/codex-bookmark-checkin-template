@@ -29,6 +29,18 @@ test("verification timeout keeps the session alive and closes only on an explici
   assert.deepEqual(s.stages.map(s => s.stage), ["waiting_for_verification", "verification_wait_timeout"]);
 });
 
+test('an observation budget expiring during a read does not claim the retained window closed', async () => {
+  let expired = false;
+  const s = session({ initialSubmissionAttempted: true, shouldClose: async () => expired,
+    stopReason: '观察预算已到，保留原窗口',
+    readState: async () => { expired = true; return { status: 'unconfirmed' }; },
+    readReady: async () => assert.fail('expired observation must not inspect or click again') });
+  const result = await continueCheckinOnSamePage(s.options);
+  assert.equal(result.reason, '观察预算已到，保留原窗口');
+  assert.equal(result.submissionAttempted, true);
+  assert.equal(s.clicks, 0);
+});
+
 test("a ready verification response continues once on the same page and waits for real completion", async () => {
   let reads = 0;
   const s = session({ readState: async () => ({ status: ++reads >= 4 ? "signed" : "interactive_challenge" }),
