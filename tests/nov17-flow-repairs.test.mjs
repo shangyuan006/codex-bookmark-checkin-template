@@ -30,7 +30,7 @@ function actionPage({ trialFails = 0, actualFails = false } = {}) {
     if (options.trial) { if (++calls.trial <= trialFails) throw new Error('Timeout PRIVATE_URL token=PRIVATE_VALUE'); }
     else { calls.actual++; if (actualFails) throw new Error('Execution context was destroyed PRIVATE_VALUE'); }
   } };
-  page.url = () => origin + '/calendar'; page.isClosed = () => false; page.route = async () => {};
+  page.url = () => origin + '/calendar'; page.isClosed = () => false; page.route = async () => {}; page.unroute = async () => {};
   page.locator = () => ({ elementHandles: async () => [handle] });
   return { page, calls };
 }

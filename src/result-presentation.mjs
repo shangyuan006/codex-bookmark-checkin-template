@@ -13,6 +13,9 @@ const causes = {
   same_page_aliyun_verification_required: '阿里云验证尚未通过，等待原页面验证及站点回调',
   same_page_completion_unconfirmed: '尚未取得签到完成证据，继续只读核验',
   same_page_login_required: '原签到页面需要恢复登录',
+  piggo_login_required: 'PigGo 当前登录会话需要恢复',
+  piggo_idle_locked: 'PigGo 当前页面已锁定，需要解锁',
+  piggo_calendar_unconfirmed: '当前账号当日日历状态尚未确认',
   same_page_submission_verification_required: '签到接口要求验证，等待原页面验证及站点回调',
   same_page_submission_rejected: '签到接口明确拒绝了提交',
   same_page_submission_network_failed: '签到请求网络失败，尚未确认签到完成',
@@ -26,17 +29,33 @@ const causes = {
 export function submissionProtectionCause(result) {
   if (result?.failureCode !== 'submission_quarantined') return '';
   const observed = result.submissionObservation;
+  const readiness = observed?.readiness;
+  if (observed?.status === 'login_required' || readiness?.pageStatus === 'login_required') {
+    return ['same_page_login_required', 'piggo_login_required', 'piggo_idle_locked'].includes(observed?.failureCode)
+      ? causes[observed.failureCode] : causes.login_required;
+  }
+  if (readiness?.pageStatus === 'unexpected_page') return '原标签尚未返回配置的签到页面';
   const rejectedStatus = /^same_page_http_(4\d\d)_rejected$/.exec(observed?.failureCode ?? '');
   if (rejectedStatus) return `签到接口返回 HTTP ${rejectedStatus[1]}，尚未确认签到完成`;
+  if (readiness?.widgetPresent === false && observed?.submissionDiagnostics?.submissionVerificationRequiredCount > 0) {
+    return '签到接口要求验证，但当前页面未显示验证组件，尚未确认签到完成';
+  }
+  if (readiness?.widgetPresent === false && observed?.failureCode === 'same_page_aliyun_verification_required') {
+    return '当前页面未显示验证组件，尚未确认签到完成';
+  }
   const verification = observed?.submissionDiagnostics?.verification;
-  if (verification?.provider === 'aliyun') {
-    if (verification.widgetStage === 'rejected') return '阿里云验证显示失败，继续核对服务端签到状态';
-    if (verification.widgetStage === 'checking') return '阿里云验证正在检查，等待站点回调';
-    if (verification.widgetStage === 'passed') return '阿里云验证已通过，等待服务端确认签到';
-    if (['awaiting_trigger', 'awaiting_drag', 'visible_unknown'].includes(verification.widgetStage)) {
+  const stage = readiness?.verificationStage ?? verification?.widgetStage;
+  const provider = readiness?.verificationProvider ?? verification?.provider;
+  if (provider === 'aliyun') {
+    if (stage === 'rejected') return '阿里云验证显示失败，继续核对服务端签到状态';
+    if (stage === 'checking') return '阿里云验证正在检查，等待站点回调';
+    if (stage === 'passed') return '阿里云验证已通过，等待服务端确认签到';
+    if (readiness?.widgetPresent !== false && ['awaiting_trigger', 'awaiting_drag', 'visible_unknown'].includes(stage)) {
       return causes.same_page_aliyun_verification_required;
     }
   }
+  if (readiness?.widgetPresent && provider === 'cloudflare') return 'Cloudflare 验证尚未通过，等待原页面验证及站点回调';
+  if (readiness?.widgetPresent && ['unknown', 'mixed'].includes(provider)) return '当前验证类型尚未确定，保留原页面等待处理';
   return causes[observed?.failureCode] ?? causes[observed?.oauthStage] ?? causes[observed?.status] ?? '';
 }
 

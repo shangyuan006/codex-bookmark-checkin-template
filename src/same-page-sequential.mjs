@@ -10,6 +10,7 @@ import { sequentialVerificationRecoveryKey, exactVerificationRejection, frozenSe
 import { piggoCalendarRule, readPiggoCalendarState } from './piggo-calendar.mjs';
 import { unsignedRecoveryPolicy } from './unsigned-recovery.mjs';
 import { resumeConfiguredIdleUnlock } from './idle-unlock.mjs';
+import { resumeConfiguredRetainedLogin } from './retained-credential-login.mjs';
 
 export function samePageSequentialStep(target, config, rule) {
   if (!rule.sequentialActionType) return null;
@@ -60,12 +61,16 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
   const idleUnlockDiagnostics = await resumeConfiguredIdleUnlock(page, target, config, {
     nativeDebugPort, allowSubmit: !readOnly && !continuationOnly,
   });
+  const retainedLoginDiagnostics = await resumeConfiguredRetainedLogin(page, target, config, {
+    nativeDebugPort, allowSubmit: !readOnly && !continuationOnly,
+  });
   const scope = createSubmissionScope(config.submissionJournalPath, actionTarget, config);
   const calendarEnabled = !!piggoCalendarRule(actionTarget, config);
   let calendarProbe;
   const readCalendar = async () => {
     const observed = await readPiggoCalendarState(page.context(), actionTarget, config, { retainedPage: page });
-    calendarProbe = { checkedAt: new Date().toISOString(), status: observed?.status ?? 'unconfirmed' };
+    calendarProbe = { checkedAt: new Date().toISOString(), status: observed?.status ?? 'unconfirmed',
+      ...(observed?.calendarDiagnostics ? { diagnostics: observed.calendarDiagnostics } : {}) };
     return observed;
   };
   const currentEntries = partitionSubmissions(await scope.pending(), actionTarget, config).current;
@@ -79,9 +84,16 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
     await scope.observe(observed);
     return samePageSequentialResult({ ...reconcileSubmissionResult(observed, await scope.allPending(), actionTarget, config),
       ...(calendarProbe ? { calendarProbe } : {}),
+      ...(retainedLoginDiagnostics ? { retainedLoginDiagnostics } : {}),
       ...(idleUnlockDiagnostics ? { idleUnlockDiagnostics } : {}) }, target, config, step);
   };
-  if (calendarEnabled && !deferredProbe && calendar?.status !== 'not_signed') return calendarResult(calendar);
+  if (calendarEnabled && !deferredProbe && calendar?.status !== 'not_signed') {
+    if (!['signed', 'already_signed'].includes(calendar?.status)) {
+      const location = await readSamePageLocationState(page, target, rule);
+      calendar = { ...calendar, ...location, readiness: await readSubmissionReady() };
+    }
+    return calendarResult(calendar);
+  }
   let unsignedRecoveryReserved = false;
   if (calendarEnabled && !readOnly && !continuationOnly && unsignedRecoveryPolicy(actionTarget, config)) {
     const { current: entries } = partitionSubmissions(await scope.pending(), actionTarget, config);
@@ -140,8 +152,9 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
   const recoveryKey = sequentialVerificationRecoveryKey(actionTarget, config);
   // After a prior intent, observe only. Even a read-only abort route would
   // interrupt the site's delayed replay after successful verification.
-  if (!blocked && !readOnly) await guardPageSubmissions(page, actionTarget, scope);
+  let submissionGuard;
   try {
+    if (!blocked && !readOnly) submissionGuard = await guardPageSubmissions(page, actionTarget, scope);
     let result = await continueCheckinOnSamePage({
       now, delay, rule, attentionAfterMs: rule.attentionAfterMs,
       initialSubmissionAttempted: currentPending && !unsignedRecoveryReserved,
@@ -160,7 +173,8 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
       readReady: async () => {
         const readiness = await readSubmissionReady();
         verification.observeReadiness(readiness);
-        if (!readOnly && !continuationOnly && rule.verificationProvider !== 'aliyun'
+        const provider = readiness.verificationProvider ?? rule.verificationProvider ?? 'cloudflare';
+        if (!readOnly && !blocked && !continuationOnly && provider === 'cloudflare'
           && rule.nativeClickChallenge === true && readiness.widgetPresent
           && !readiness.responseReady && !challengeAttempted && advanceChallenge) {
           challengeStartedAt ??= now();
@@ -235,6 +249,7 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
         }
       },
       readSubmissionDiagnostics: async () => ({ ...watcher.diagnostics(),
+        ...(submissionGuard ? { submissionGuard: submissionGuard.diagnostics() } : {}),
         intentReserved: intentReserved || partitionSubmissions(await scope.pending(), actionTarget, config).current.length > 0,
         ...(actionDiagnostics ? { action: actionDiagnostics } : {}),
         verification: { ...verification.diagnostics(), probeCount: challengeProbes,
@@ -257,7 +272,7 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
     const complete = ['signed', 'already_signed'].includes(result.status);
     if (!complete && progress.readiness?.pageStatus === 'login_required') result = { ...result,
       status: 'login_required', failureCode: 'same_page_login_required', reason: '原签到标签已返回登录表单，需要恢复登录' };
-    else if (!complete && rule.verificationProvider === 'aliyun' && progress.readiness?.widgetPresent) result = { ...result,
+    else if (!complete && (progress.readiness?.verificationProvider ?? rule.verificationProvider) === 'aliyun' && progress.readiness?.widgetPresent) result = { ...result,
       failureCode: 'same_page_aliyun_verification_required',
       reason: '阿里云滑块验证尚未通过，保留原页面等待人工验证，通过后由站点自动续交签到' };
     else if (!complete && !result.failureCode) result = { ...result,
@@ -270,11 +285,16 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
       currentCycleSubmissionAttempted, samePageStage: progress.stage, readiness: progress.readiness,
       ...(calendarProbe ? { calendarProbe } : {}),
       ...(idleUnlockDiagnostics ? { idleUnlockDiagnostics } : {}),
+      ...(retainedLoginDiagnostics ? { retainedLoginDiagnostics } : {}),
       ...(verificationRecoveryDiagnostics ? { verificationRecoveryDiagnostics } : {}),
       ...(calendar?.accountFingerprint ? { accountFingerprint: calendar.accountFingerprint } : {}),
       ...(complete ? { evidence: result.evidence ?? successEvidence('page_text', 'sequential_step_confirmed') } : {}) }, actionTarget, config);
     await scope.observe(result);
     result = reconcileSubmissionResult(result, await scope.allPending(), actionTarget, config);
     return samePageSequentialResult(result, target, config, step);
-  } finally { verification.stop(); await watcher.stop(); }
+  } finally {
+    verification.stop();
+    try { await watcher.stop(); }
+    finally { await submissionGuard?.stop(); }
+  }
 }

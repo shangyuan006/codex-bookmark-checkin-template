@@ -105,6 +105,12 @@
         "format": "origin"
       }
     },
+    "retainedLoginRules": {
+      "type": "object",
+      "propertyNames": {
+        "format": "origin"
+      }
+    },
     "idleUnlockRules": {
       "type": "object",
       "propertyNames": {

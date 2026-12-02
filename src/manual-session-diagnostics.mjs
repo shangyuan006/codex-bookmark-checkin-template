@@ -21,13 +21,18 @@ function snapshot(value) {
     result.action = fixedAction;
   }
   for (const key of ['submissionRequestCount', 'submissionResponseCount', 'submissionRejectedCount',
-    'submissionVerificationRequiredCount', 'verificationRetryCount']) {
+    'submissionVerificationRequiredCount', 'verificationRetryCount', 'submissionAwaitingResponseCount',
+    'submissionResponseProcessingCount', 'submissionFailedRequestCount', 'submissionPendingResponseCount']) {
     if (Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 10000) result[key] = value[key];
   }
   if (Number.isInteger(value.submissionResponseStatus) && value.submissionResponseStatus >= 100
     && value.submissionResponseStatus <= 599) result.submissionResponseStatus = value.submissionResponseStatus;
   if (stages.has(value.verificationStage)) result.verificationStage = value.verificationStage;
-  if (['aliyun', 'cloudflare'].includes(value.provider)) result.provider = value.provider;
+  if (['aliyun', 'cloudflare', 'unknown', 'mixed'].includes(value.provider)) result.provider = value.provider;
+  if (value.submissionGuard) {
+    const sanitized = sanitizeSubmissionDiagnostics({ submissionGuard: value.submissionGuard });
+    if (sanitized?.submissionGuard) result.submissionGuard = sanitized.submissionGuard;
+  }
   for (const key of ['buttonVisible', 'buttonEnabled']) if (typeof value[key] === 'boolean') result[key] = value[key];
   if (['page_text', 'status_endpoint', 'user_rule'].includes(value.source)) result.source = value.source;
   return Object.keys(result).length ? result : null;
@@ -69,7 +74,7 @@ export function mergeManualSessionDiagnostics(previous, result, now = new Date()
   const verificationStart = Date.parse(verification?.startedAt ?? '');
   if (Number.isFinite(verificationStart)) for (const event of verification.events ?? []) {
     const stage = event.kind.replace(/^widget_/, '');
-    if (stages.has(stage)) append('verification', { provider: verification.provider, verificationStage: stage },
+    if (stages.has(stage)) append('verification', { provider: event.provider ?? verification.provider, verificationStage: stage },
       new Date(verificationStart + event.elapsedMs).toISOString());
   }
   append('observation', { status: result?.status, failureCode: observed.failureCode,

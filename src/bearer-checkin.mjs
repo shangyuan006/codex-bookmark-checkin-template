@@ -1,3 +1,5 @@
+import { recoverSessionChallenge } from './session-challenge-recovery.mjs';
+
 const DEFAULT_REFRESH_PATH = "/api/user/auth/refresh";
 const DEFAULT_SELF_PATH = "/api/data/self";
 const DEFAULT_CHECKIN_PATH = "/api/user/checkin";
@@ -63,7 +65,7 @@ export function configuredBearerCheckinRule(origin, config = {}) {
 
 export function classifyBearerCheckinObservation(observed) {
   if (!observed) return { status: "unconfirmed", reason: "Bearer check-in returned no verifiable result" };
-  if (observed.state === "unauthorized" || observed.state === "token_missing") {
+  if (observed.state === "unauthorized") {
     return { status: "login_required", reason: "The authoritative Bearer session is not valid" };
   }
   if (observed.state === "already_signed") {
@@ -80,7 +82,7 @@ export function classifyBearerCheckinObservation(observed) {
     return { status: "not_available", reason: "The authoritative API reports that check-in is unavailable" };
   }
   if (observed.state === "interactive_challenge") {
-    return { status: "interactive_challenge", reason: "The check-in API requires interactive verification" };
+    return { status: "interactive_challenge", reason: "The authentication or check-in API requires verification" };
   }
   if (observed.state === "upstream_unavailable") {
     return {
@@ -99,8 +101,15 @@ export async function runBearerCheckinInBrowser({ activeRule, sessionOnly = fals
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const response = await fetch(url, { credentials: "include", ...options, signal: controller.signal });
+      const contentType = response.headers?.get?.('content-type') || '';
+      if (/text\/html/i.test(contentType)) {
+        const text = typeof response.text === 'function' ? await response.text() : '';
+        const challenge = text.length <= 256 * 1024 && /\bacw_sc__v2\b/.test(text) && /\barg1\b/.test(text);
+        return { ok: response.ok, status: response.status, body: null, nonJson: true,
+          challengeProvider: challenge ? 'aliyun_esa' : null };
+      }
       const body = await response.json().catch(() => null);
-      return { ok: response.ok, status: response.status, body };
+      return { ok: response.ok, status: response.status, body, nonJson: body === null };
     } catch {
       return { ok: false, status: 0, body: null };
     } finally {
@@ -111,11 +120,16 @@ export async function runBearerCheckinInBrowser({ activeRule, sessionOnly = fals
   const unavailable = (result) => result.status === 0 || result.status >= 500;
   const unauthorized = (result) => [401, 403].includes(result.status)
     || unauthorizedMessage(result.body?.message);
+  const responseFailure = result => result.challengeProvider
+    ? { state: 'interactive_challenge', challengeProvider: result.challengeProvider }
+    : unavailable(result) ? { state: 'upstream_unavailable' }
+      : result.nonJson ? { state: 'verification_failed' } : null;
 
   const refresh = await fetchJson(activeRule.refreshUrl, {
     method: "POST",
     headers: { Accept: "application/json" },
   });
+  if (responseFailure(refresh)) return responseFailure(refresh);
   if (unauthorized(refresh)) return { state: "unauthorized" };
   if (unavailable(refresh)) return { state: "upstream_unavailable" };
   const accessToken = refresh.body?.data?.access_token;
@@ -133,6 +147,7 @@ export async function runBearerCheckinInBrowser({ activeRule, sessionOnly = fals
 
   const headers = { Accept: "application/json", Authorization: `Bearer ${accessToken}` };
   const self = await fetchJson(activeRule.selfUrl, { headers });
+  if (responseFailure(self)) return responseFailure(self);
   if (unauthorized(self)) return { state: "unauthorized" };
   if (unavailable(self)) return { state: "upstream_unavailable" };
   const userId = self.body?.data?.user?.id ?? self.body?.data?.id ?? refreshUserId;
@@ -149,6 +164,7 @@ export async function runBearerCheckinInBrowser({ activeRule, sessionOnly = fals
 
   const readStatus = async () => {
     const result = await fetchJson(activeRule.checkinUrl, { headers });
+    if (responseFailure(result)) return responseFailure(result);
     if (unauthorized(result)) return { state: "unauthorized" };
     if (result.status === 404) return { state: "not_available" };
     if (unavailable(result)) return { state: "upstream_unavailable" };
@@ -165,6 +181,7 @@ export async function runBearerCheckinInBrowser({ activeRule, sessionOnly = fals
   if (before.state !== "ready" || readOnly) return before;
 
   const submitted = await fetchJson(activeRule.checkinUrl, { method: "POST", headers });
+  if (responseFailure(submitted)) return responseFailure(submitted);
   if (unauthorized(submitted)) return { state: "unauthorized" };
   if (submitted.status === 404) return { state: "not_available" };
   if (unavailable(submitted)) return { state: "upstream_unavailable" };
@@ -192,12 +209,21 @@ export async function tryBearerCheckin(page, origin, config = {}) {
   return classifyBearerCheckinObservation(observed);
 }
 
-export async function verifyConfiguredBearerSession(page, origin, config = {}) {
+export async function verifyConfiguredBearerSession(page, origin, config = {}, { challengeRecovery = null } = {}) {
   const rule = configuredBearerCheckinRule(origin, config);
   if (!rule) return null;
-  const observed = await page.evaluate(runBearerCheckinInBrowser, { activeRule: rule, sessionOnly: true })
+  const retainedUrl = typeof page.url === 'function' ? page.url() : null;
+  const observe = () => page.evaluate(runBearerCheckinInBrowser, { activeRule: rule, sessionOnly: true })
     .catch(() => ({ state: "verification_failed" }));
+  let observed = await observe();
+  if (observed.state === 'interactive_challenge' && observed.challengeProvider === challengeRecovery?.provider
+    && retainedUrl && await recoverSessionChallenge(page, challengeRecovery)) {
+    if (page.url() !== retainedUrl) return { status: 'unknown' };
+    observed = await observe();
+  }
+  if (retainedUrl && page.url() !== retainedUrl) return { status: 'unknown' };
   if (observed.state === "session_valid") return { status: "valid" };
-  if (["unauthorized", "token_missing"].includes(observed.state)) return { status: "invalid" };
+  if (observed.state === "unauthorized") return { status: "invalid" };
+  if (observed.state === 'interactive_challenge') return { status: 'unknown', failureCode: 'session_challenge' };
   return { status: "unknown" };
 }

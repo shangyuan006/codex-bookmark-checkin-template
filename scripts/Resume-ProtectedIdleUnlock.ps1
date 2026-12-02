@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Origin,
     [Parameter(Mandatory=$true)][ValidateRange(1024,65535)][int]$Port,
-    [Parameter(Mandatory=$true)][double]$DocumentStartedAt
+    [Parameter(Mandatory=$true)][double]$DocumentStartedAt,
+    [ValidateSet('idle_unlock','retained_login')][string]$Mode = 'idle_unlock'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -43,7 +44,8 @@ try {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    Set-CheckinProcessArguments $start @((Join-Path $root 'src\protected-idle-unlock.mjs'), [string]$Port, $Origin,
+    $helper = if ($Mode -eq 'retained_login') { Join-Path $root 'src\protected-retained-login.mjs' } else { Join-Path $root 'src\protected-idle-unlock.mjs' }
+    Set-CheckinProcessArguments $start @($helper, [string]$Port, $Origin,
         $DocumentStartedAt.ToString('R', [Globalization.CultureInfo]::InvariantCulture))
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
@@ -53,11 +55,17 @@ try {
     $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.StandardInput.WriteLine((@{username=$usernamePlain;password=$passwordPlain}|ConvertTo-Json -Compress))
     $process.StandardInput.Close()
-    if (-not $process.WaitForExit(45000)) { Stop-CheckinHelperProcess $process; throw 'Helper timeout' }
+    if (-not $process.WaitForExit(55000)) { Stop-CheckinHelperProcess $process; throw 'Helper timeout' }
     $value = $stdoutTask.GetAwaiter().GetResult() | ConvertFrom-Json
     $null = $stderrTask.GetAwaiter().GetResult()
-    if ([string]$value.outcome -notin @('unlocked','not_locked','credential_missing','account_mismatch','form_unsupported',
-        'attempt_already_recorded','attempt_budget_exhausted','unlock_rejected','unlock_unconfirmed','helper_failed')) { throw 'Invalid helper result' }
+    $allowed = if ($Mode -eq 'retained_login') {
+        @('logged_in','not_login','credential_missing','account_mismatch','form_unsupported','verification_required',
+          'attempt_already_recorded','attempt_budget_exhausted','login_rejected','login_unconfirmed','helper_failed')
+    } else {
+        @('unlocked','not_locked','credential_missing','account_mismatch','form_unsupported',
+          'attempt_already_recorded','attempt_budget_exhausted','unlock_rejected','unlock_unconfirmed','helper_failed')
+    }
+    if ([string]$value.outcome -notin $allowed) { throw 'Invalid helper result' }
     @{outcome=[string]$value.outcome;attempted=($value.attempted -eq $true)} | ConvertTo-Json -Compress
 } catch { Write-Output '{"outcome":"helper_failed","attempted":false}' }
 finally {

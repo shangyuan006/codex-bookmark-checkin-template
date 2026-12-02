@@ -22,7 +22,7 @@ async function fixture(t){
     sequentialActionRules:{[origin]:{steps:[{url:origin+'/calendar',actionType:'daily_checkin',dailyCheckin:true,
       actionTexts:['Check in'],actionTags:['BUTTON'],acceptGenericCheckinState:false}]}}};
   const page=new EventEmitter();page.url=()=>origin+'/calendar';page.isClosed=()=>false;
-  page.route=async()=>{};page.goto=page.reload=()=>assert.fail('retained page must not navigate');
+  page.route=async()=>{};page.unroute=async()=>{};page.goto=page.reload=()=>assert.fail('retained page must not navigate');
   return {config,page};
 }
 

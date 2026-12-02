@@ -41,7 +41,7 @@ async function fixture(t) {
   return { root, config, state };
 }
 function pageStub() {
-  const page = new EventEmitter(); page.url = () => step.url; page.isClosed = () => false; page.route = async () => {};
+  const page = new EventEmitter(); page.url = () => step.url; page.isClosed = () => false; page.route = async () => {}; page.unroute = async () => {};
   page.goto = page.reload = () => assert.fail('retained form must not navigate');
   return page;
 }

@@ -2,6 +2,7 @@ import {
   configuredBearerCheckinRule,
   verifyConfiguredBearerSession,
 } from "./bearer-checkin.mjs";
+import { configuredSessionChallengeRecovery } from './session-challenge-recovery.mjs';
 
 const DEFAULT_USER_STORAGE_KEYS = ["user"];
 
@@ -63,12 +64,14 @@ export function configuredSavedLoginSessionRule(origin, config = {}) {
     throw new Error("savedLoginSessionRules type must be new_api or bearer_refresh");
   }
   if (raw.type === "bearer_refresh") {
+    const challengeRecovery = configuredSessionChallengeRecovery(expectedOrigin, raw.challengeRecovery);
     if (raw.refreshPath !== undefined || raw.selfPath !== undefined) {
       if (!raw.refreshPath || !raw.selfPath) {
         throw new Error("standalone bearer_refresh requires refreshPath and selfPath");
       }
       return {
         type: "bearer_refresh",
+        ...(challengeRecovery ? { challengeRecovery } : {}),
         sessionAdapter: {
           refreshPath: sameOriginUrl(expectedOrigin, raw.refreshPath, "refreshPath"),
           selfPath: sameOriginUrl(expectedOrigin, raw.selfPath, "selfPath"),
@@ -78,7 +81,7 @@ export function configuredSavedLoginSessionRule(origin, config = {}) {
     if (!configuredBearerCheckinRule(expectedOrigin, config)) {
       throw new Error("bearer_refresh session verification requires a bearerCheckinRules entry");
     }
-    return { type: "bearer_refresh" };
+    return { type: "bearer_refresh", ...(challengeRecovery ? { challengeRecovery } : {}) };
   }
   return {
     type: "new_api",
@@ -98,7 +101,7 @@ export async function verifyConfiguredSavedLoginSession(page, origin, config = {
       ...config,
       bearerCheckinRules: { ...config.bearerCheckinRules, [expectedOrigin]: rule.sessionAdapter },
     } : config;
-    return verifyConfiguredBearerSession(page, expectedOrigin, sessionConfig);
+    return verifyConfiguredBearerSession(page, expectedOrigin, sessionConfig, { challengeRecovery: rule.challengeRecovery });
   }
   return page.evaluate(async (activeRule) => {
     const extractUserId = (value) => value?.id

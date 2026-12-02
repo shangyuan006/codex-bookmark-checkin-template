@@ -106,7 +106,7 @@ test('verification telemetry reports bounded counters and public codes without r
 
 test('native same-page retains the tab and an ambiguous intent across later read-only observations', async t => {
   const config = await journalFixture(t), page = new EventEmitter();
-  page.isClosed = () => false; page.route = async () => {}; page.url = () => origin + '/calendar';
+  page.isClosed = () => false; page.route = async () => {}; page.unroute = async () => {}; page.url = () => origin + '/calendar';
   let time = 0, clicks = 0;
   const options = { now: () => time, delay: async ms => { time += ms; }, waitMs: 1500,
     dismiss: async () => {}, readEvidence: async () => ({ done: false, state: { status: 'ready' } }),
@@ -126,7 +126,7 @@ test('native same-page retains the tab and an ambiguous intent across later read
 
 test('native same-page never confirms a matching control on a different path or clicks repeated verification frames', async t => {
   const config = await journalFixture(t), page = new EventEmitter();
-  page.isClosed = () => false; page.route = async () => {}; page.url = () => origin + '/other';
+  page.isClosed = () => false; page.route = async () => {}; page.unroute = async () => {}; page.url = () => origin + '/other';
   page.evaluate = async () => false;
   let time = 0, challenges = 0;
   const options = { now: () => time, delay: async ms => { time += ms; }, waitMs: 1500,

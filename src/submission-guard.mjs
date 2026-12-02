@@ -164,6 +164,16 @@ function submissionObservation(result) {
   const code = value => typeof value==='string' && /^[a-z][a-z0-9_]{0,79}$/.test(value) ? value : undefined;
   const diagnostics = sanitizeSubmissionDiagnostics(result.submissionDiagnostics);
   const recovery = sanitizeSubmissionDiagnostics(result.verificationRecoveryDiagnostics);
+  const readiness = result.readiness;
+  const pageStatus = new Set(['login_required', 'unexpected_page', 'action_not_found', 'button_disabled', 'verification_required', 'ready']);
+  const currentReadiness = readiness && pageStatus.has(readiness.pageStatus)
+    ? { pageStatus: readiness.pageStatus,
+      ...Object.fromEntries(['widgetPresent', 'buttonVisible', 'buttonEnabled'].filter(key => typeof readiness[key] === 'boolean')
+        .map(key => [key, readiness[key]])),
+      ...(['absent', 'awaiting_trigger', 'awaiting_drag', 'checking', 'rejected', 'passed', 'visible_unknown'].includes(readiness.verificationStage)
+        ? { verificationStage: readiness.verificationStage } : {}),
+      ...(['aliyun', 'cloudflare', 'unknown', 'mixed'].includes(readiness.verificationProvider)
+        ? { verificationProvider: readiness.verificationProvider } : {}) } : null;
   const first = result.firstSubmissionFailure;
   const firstAction = sanitizeSequentialClickDiagnostics(first?.action);
   return {
@@ -176,6 +186,7 @@ function submissionObservation(result) {
     ...(typeof result?.retryable==='boolean' ? {retryable:result.retryable} : {}),
     ...(diagnostics ? { submissionDiagnostics: diagnostics } : {}),
     ...(recovery ? { verificationRecoveryDiagnostics: recovery } : {}),
+    ...(currentReadiness ? { readiness: currentReadiness } : {}),
     ...(code(first?.failureCode) ? { firstSubmissionFailure: { failureCode: first.failureCode,
       ...(firstAction ? { action: firstAction } : {}) } } : {}),
   };
@@ -191,13 +202,22 @@ function retainedSubmissionObservation(result, entries) {
     for (const key of ['submissionDiagnostics', 'verificationRecoveryDiagnostics', 'firstSubmissionFailure']) {
       if (!merged[key]) {
         const previous = recorded.find(item => item[key]);
-        if (previous) merged[key] = previous[key];
+        if (previous) {
+          merged[key] = previous[key];
+          // Preserve the historical request diagnostics, but an old widget is
+          // not evidence about the currently inspected retained document.
+          if (key === 'submissionDiagnostics' && (observed?.readiness || observed?.status === 'login_required'
+            || observed?.failureCode === 'piggo_calendar_unconfirmed')) {
+            merged[key] = { ...merged[key] };
+            delete merged[key].verification;
+          }
+        }
       }
     }
     return merged;
   };
   const detailed=value=>value?.failureCode || value?.oauthStage && !['helper_failed','timeout'].includes(value.oauthStage);
-  if (detailed(observed)) return withDiagnostics(observed);
+  if (detailed(observed) || observed?.readiness || observed?.status === 'login_required') return withDiagnostics(observed);
   // Fresh daily state supersedes a stale CF blocker only in presentation.
   // The journal lock and the earlier observation remain intact.
   if (['ready','not_signed'].includes(result?.status) && (result.siteBodyLoaded === true

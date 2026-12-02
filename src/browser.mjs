@@ -1923,6 +1923,7 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
   let responseStatus = null;
   let requestFailed = false;
   const submissions = new Set(), rejected = new Set(), responses = new Set(), verificationRequired = new Set();
+  const failedSubmissions = new Set(), awaitingResponse = new Set(), processingSubmissions = new Set();
   const observedWrites = new Set(), observedWriteResponses = new Set();
   const rejectionRules = step.rejectionEvidence ?? [];
   const allRules = [...step.responseEvidence, ...rejectionRules];
@@ -1939,27 +1940,20 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
   };
   const requestHandler = request => {
     if (isSameOriginWrite(request)) observedWrites.add(request);
-    if (isSubmission(request)) { requestObserved = true; submissions.add(request);
+    if (isSubmission(request)) { requestObserved = true; submissions.add(request); awaitingResponse.add(request);
       firstSubmissionRequestAt ??= new Date().toISOString(); }
   };
-  const failureHandler = request => { requestFailed ||= isSubmission(request); };
+  const failureHandler = request => {
+    if (isSubmission(request)) { requestFailed = true; failedSubmissions.add(request); awaitingResponse.delete(request); }
+  };
   const handler = (response) => {
+    let request;
+    try { request = response.request(); } catch { return; }
+    if (isSameOriginWrite(request)) observedWriteResponses.add(request);
+    if (!matches(request)) return;
     const task = (async () => {
-      const request = response.request();
-      if (isSameOriginWrite(request)) observedWriteResponses.add(request);
       const url = response.url();
-      const pathMatches = allRules.some((rule) => {
-        try {
-          const parsed = new URL(url);
-          return parsed.origin === expectedOrigin
-            && parsed.pathname.toLowerCase().includes(rule.urlIncludes)
-            && rule.methods.includes(request.method().toUpperCase());
-        } catch {
-          return false;
-        }
-      });
-      if (!pathMatches) return;
-      if (isSubmission(request)) { responseStatus = response.status(); responses.add(request);
+      if (isSubmission(request)) { responseStatus = response.status(); responses.add(request); awaitingResponse.delete(request);
         lastSubmissionResponseAt = new Date().toISOString(); }
       const json = await response.json().catch(() => null);
       if (isSubmission(request)) for (const rule of rejectionRules) {
@@ -1977,7 +1971,8 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
       }, rule, expectedOrigin));
     })().catch(() => {});
     pending.add(task);
-    void task.finally(() => pending.delete(task));
+    if (isSubmission(request)) processingSubmissions.add(task);
+    void task.finally(() => { pending.delete(task); processingSubmissions.delete(task); });
   };
   page.on("response", handler);
   page.on("request", requestHandler);
@@ -1990,7 +1985,9 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
       sameOriginWriteRequestCount: observedWrites.size, sameOriginWriteResponseCount: observedWriteResponses.size,
       submissionEvidenceConfigured: allRules.length > 0,
       submissionRequestCount: submissions.size, submissionResponseCount: responses.size,
-      submissionRejectedCount: rejected.size, submissionPendingResponseCount: pending.size,
+      submissionRejectedCount: rejected.size, submissionPendingResponseCount: awaitingResponse.size + processingSubmissions.size,
+      submissionAwaitingResponseCount: awaitingResponse.size, submissionResponseProcessingCount: processingSubmissions.size,
+      submissionFailedRequestCount: failedSubmissions.size,
       submissionVerificationRequiredCount: verificationRequired.size,
       submissionResponseConfirmed: confirmed,
       ...(responseStatus === null ? {} : { submissionResponseStatus: responseStatus }),

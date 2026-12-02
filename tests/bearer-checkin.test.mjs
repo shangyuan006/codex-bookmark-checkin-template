@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   configuredBearerCheckinRule,
+  classifyBearerCheckinObservation,
   tryBearerCheckin,
   verifyConfiguredBearerSession,
 } from "../src/bearer-checkin.mjs";
@@ -155,4 +156,40 @@ test("Bearer session verification distinguishes invalid and transient states", a
 
   const unavailable = page(async () => response(null, 503));
   assert.deepEqual(await verifyConfiguredBearerSession(unavailable, ORIGIN, config()), { status: "unknown" });
+});
+
+for (const status of [200, 403]) test(`HTML protection is not an expired Bearer session (HTTP ${status})`, async () => {
+  const html = '<html><script>var arg1="fixture";/* acw_sc__v2 */</script></html>';
+  const p = page(async () => new Response(html, { status, headers: { 'content-type': 'text/html' } }));
+  assert.deepEqual(await verifyConfiguredBearerSession(p, ORIGIN, config()), {
+    status: 'unknown', failureCode: 'session_challenge',
+  });
+  const result = await tryBearerCheckin(p, ORIGIN, config());
+  assert.equal(result.status, 'interactive_challenge');
+  assert.doesNotMatch(JSON.stringify(result), /acw_sc__v2|arg1|fixture/);
+});
+
+for (const scenario of ['html', 'invalid_json', 'missing_token']) test(`unreadable Bearer refresh remains unknown: ${scenario}`, async () => {
+  const p = page(async () => scenario === 'missing_token' ? response({ success: true, data: {} })
+    : new Response(scenario === 'html' ? '<html>Unavailable</html>' : '{', {
+      headers: { 'content-type': scenario === 'html' ? 'text/html' : 'application/json' },
+    }));
+  assert.deepEqual(await verifyConfiguredBearerSession(p, ORIGIN, config()), { status: 'unknown' });
+  assert.equal((await tryBearerCheckin(p, ORIGIN, config())).status, 'unconfirmed');
+});
+
+test('Bearer check-in never retries a write when its response is an HTML challenge', async () => {
+  const f = authenticatedResponses({ checked: false });
+  let posts = 0;
+  const p = page(async (url, options = {}) => {
+    if (new URL(url).pathname === '/api/user/checkin' && options.method === 'POST') {
+      posts++;
+      return new Response('<script>var arg1="fixture";/* acw_sc__v2 */</script>', { headers: { 'content-type': 'text/html' } });
+    }
+    return f.fetchMock(url, options);
+  });
+  assert.equal((await tryBearerCheckin(p, ORIGIN, config())).status, 'interactive_challenge');
+  assert.equal(posts, 1);
+  assert.equal(classifyBearerCheckinObservation({ state: 'token_missing' }).status, 'unconfirmed');
+  assert.equal((await tryBearerCheckin(page(async () => response(null, 503)), ORIGIN, config())).status, 'deferred');
 });

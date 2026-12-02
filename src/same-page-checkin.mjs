@@ -10,7 +10,7 @@ export function getSamePageManualRule(target, config) {
       || typeof raw.sequentialActionType === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(raw.sequentialActionType))) {
     throw new Error("Same-page manual check-in requires an exact path and explicit controls");
   }
-  if (raw.verificationProvider != null && !['cloudflare', 'aliyun'].includes(raw.verificationProvider)) {
+  if (raw.verificationProvider != null && !['cloudflare', 'aliyun', 'auto'].includes(raw.verificationProvider)) {
     throw new Error('Unsupported same-page verification provider');
   }
   return { ...raw, attentionAfterMs: Math.max(1000, Math.min(600_000, Number(raw.attentionAfterMs) || 120_000)) };
@@ -79,7 +79,32 @@ export async function readSamePageReadiness(page, target, rule) {
       (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && String(element.value).trim().length > 0),
     responseFieldPresent: document.querySelector(responseSelector) !== null,
   }), rule);
-  if (rule.verificationProvider === 'aliyun') {
+  let provider = rule.verificationProvider;
+  if (provider === 'auto') {
+    const visible = await page.evaluate(() => {
+      const shown = element => { const r = element.getBoundingClientRect(), s = getComputedStyle(element);
+        return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
+      return {
+        aliyun: [...document.querySelectorAll('#aliyunCaptcha-window-popup,#aliyunCaptcha-window-embed,#aliyunCaptcha-mask')].some(shown),
+        cloudflare: [...document.querySelectorAll('iframe[src]')].some(element => {
+          try { return new URL(element.src).hostname === 'challenges.cloudflare.com' && shown(element); } catch { return false; }
+        }),
+      };
+    });
+    // frameElement also reaches an iframe mounted inside a closed shadow root.
+    for (const frame of page.frames()) {
+      try {
+        if (new URL(frame.url()).hostname !== 'challenges.cloudflare.com') continue;
+        const element = await frame.frameElement();
+        try { visible.cloudflare ||= await element.isVisible(); } finally { await element.dispose(); }
+      } catch { /* Replaced or unreadable frames remain unclassified. */ }
+    }
+    provider = visible.aliyun && visible.cloudflare ? 'mixed' : visible.aliyun ? 'aliyun' : visible.cloudflare ? 'cloudflare' : 'unknown';
+    response.widgetPresent ||= visible.aliyun || visible.cloudflare;
+    response.widgetElementPresent ||= response.widgetPresent;
+    response.verificationStage = response.widgetPresent ? 'visible_unknown' : 'absent';
+  }
+  if (provider === 'aliyun') {
     response.verificationStage = await page.evaluate(selector => {
       const visible = element => { const r=element.getBoundingClientRect(),s=getComputedStyle(element);
         return r.width>0 && r.height>0 && s.display!=='none' && s.visibility!=='hidden'; };
@@ -92,7 +117,8 @@ export async function readSamePageReadiness(page, target, rule) {
       if (/拖动|滑动|拼图|图块/.test(text)) return 'awaiting_drag';
       if (/点击.*验证|点击.*开始/.test(text)) return 'awaiting_trigger';
       return 'visible_unknown';
-    },rule.widgetSelector);
+    },rule.verificationProvider === 'auto'
+      ? '#aliyunCaptcha-window-popup,#aliyunCaptcha-window-embed,#aliyunCaptcha-mask' : rule.widgetSelector);
   }
   const action = samePageActionLocator(page, rule);
   const actionCount = await action.count();
@@ -118,7 +144,7 @@ export async function readSamePageReadiness(page, target, rule) {
     }, rule.expectedPath);
   }
   return { ...response, ...absence, actionCount, buttonVisible, buttonEnabled,
-    ...(rule.verificationProvider ? { verificationProvider: rule.verificationProvider } : {}),
+    ...(provider ? { verificationProvider: provider } : {}),
     buttonReady: buttonEnabled && page.url() === url,
     pageStatus: !buttonVisible ? 'action_not_found' : !buttonEnabled ? 'button_disabled'
       : response.widgetPresent && !response.responseReady ? 'verification_required' : 'ready' };

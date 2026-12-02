@@ -357,7 +357,7 @@ if ($state -and [string]$state.mode -eq 'native') {
 
     if ($state.controlledCheckin -eq $true -and -not $Abandon -and -not $SaveOnly) {
         $continuation = & (Join-Path $PSScriptRoot 'Resume-ManualCheckin.ps1') -ReadyOnly -Json | ConvertFrom-Json
-        if ($continuation.state -in @('busy', 'session_closed', 'session_changed')) {
+        if ($continuation.state -in @('busy', 'session_closed', 'session_changed', 'observation_unavailable', 'identity_mismatch')) {
             Write-Output $continuation.message
             return
         }

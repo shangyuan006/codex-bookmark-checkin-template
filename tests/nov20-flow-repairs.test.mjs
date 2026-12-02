@@ -43,7 +43,7 @@ async function fixture(t, { sameDay = false, sequential = true } = {}) {
 
 function retainedPage() {
   const page = new EventEmitter();
-  page.url = () => step.url; page.isClosed = () => false; page.route = async () => {};
+  page.url = () => step.url; page.isClosed = () => false; page.route = async () => {}; page.unroute = async () => {};
   page.goto = page.reload = async () => assert.fail('retained page must not navigate');
   return page;
 }

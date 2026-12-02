@@ -122,7 +122,9 @@ export async function readNativeCheckinState(page,expectedOrigin,config={}, {
         const session=await verifySession(page,expectedOrigin,config);
         assertBookmarkNavigation(page.url(),[expectedOrigin]);
         if (session?.status==='invalid') state={status:'login_required',reason:'原生页面的登录会话已失效'};
-        if (session?.status==='unknown') state={status:'unconfirmed',reason:'原生登录会话尚未取得权威确认'};
+        if (session?.status==='unknown') state=session.failureCode==='session_challenge'
+          ? {status:'interactive_challenge',failureCode:'session_challenge',reason:'登录会话接口仍被安全验证拦截，尚未确认登录失效'}
+          : {status:'unconfirmed',reason:'原生登录会话尚未取得权威确认'};
       }
     }
     if (state.status === 'ready') {

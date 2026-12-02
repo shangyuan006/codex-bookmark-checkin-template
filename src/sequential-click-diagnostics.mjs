@@ -25,6 +25,7 @@ export function sanitizeSubmissionDiagnostics(value) {
   }
   for (const key of ['submissionRequestCount', 'submissionResponseCount', 'submissionRejectedCount',
     'sameOriginWriteRequestCount', 'sameOriginWriteResponseCount',
+    'submissionAwaitingResponseCount', 'submissionResponseProcessingCount', 'submissionFailedRequestCount',
     'submissionPendingResponseCount', 'submissionVerificationRequiredCount', 'requestCount', 'rejectionCount',
     'verificationRejectionCount', 'pendingResponseCount', 'verificationRetryCount']) {
     if (Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 10000) result[key] = value[key];
@@ -39,12 +40,21 @@ export function sanitizeSubmissionDiagnostics(value) {
   if (['not_attempted', 'existing_intent', 'in_progress', 'not_dispatched',
     'click_returned', 'click_failed_or_uncertain'].includes(value.clickOutcome)) result.clickOutcome = value.clickOutcome;
   if (['completed', 'protected', 'rejected_intent_released'].includes(value.outcome)) result.outcome = value.outcome;
+  if (value.submissionGuard && typeof value.submissionGuard === 'object') {
+    const guard = {};
+    for (const key of ['blockedCount', 'readOnlyBlockedCount', 'intentBlockedCount', 'documentBlockedCount']) {
+      const count = value.submissionGuard[key];
+      if (Number.isInteger(count) && count >= 0 && count <= 10000) guard[key] = count;
+    }
+    if (Object.keys(guard).length) result.submissionGuard = guard;
+  }
   if (value.verification && typeof value.verification === 'object') {
     const verification = {};
     if (typeof value.verification.startedAt === 'string' && Number.isFinite(Date.parse(value.verification.startedAt))) {
       verification.startedAt = new Date(value.verification.startedAt).toISOString();
     }
-    if (['cloudflare', 'aliyun'].includes(value.verification.provider)) verification.provider = value.verification.provider;
+    if (['cloudflare', 'aliyun', 'unknown', 'mixed'].includes(value.verification.provider)) verification.provider = value.verification.provider;
+    if (['cloudflare', 'aliyun', 'auto'].includes(value.verification.configuredProvider)) verification.configuredProvider = value.verification.configuredProvider;
     if (typeof value.verification.manualRequired === 'boolean') verification.manualRequired = value.verification.manualRequired;
     if (['absent','awaiting_trigger','awaiting_drag','checking','rejected','passed','visible_unknown'].includes(value.verification.widgetStage)) verification.widgetStage = value.verification.widgetStage;
     for (const key of ['challengeFrameCount', 'challengeFrameDetachedCount', 'challengeFrameReplacementCount', 'challengeRequestFailedCount', 'probeCount']) {
@@ -64,7 +74,8 @@ export function sanitizeSubmissionDiagnostics(value) {
       ['frame_observed', 'frame_detached', 'request_failed', 'public_error_code', 'widget_visible',
         'widget_absent','widget_awaiting_trigger','widget_awaiting_drag','widget_checking','widget_rejected','widget_passed','widget_visible_unknown'].includes(event?.kind)
       && Number.isFinite(event.elapsedMs) && event.elapsedMs >= 0 && event.elapsedMs <= 600000)
-      .slice(-24).map(event => ({ kind: event.kind, elapsedMs: Math.round(event.elapsedMs) }));
+      .slice(-24).map(event => ({ kind: event.kind, elapsedMs: Math.round(event.elapsedMs),
+        ...(['cloudflare', 'aliyun', 'unknown', 'mixed'].includes(event.provider) ? { provider: event.provider } : {}) }));
     if (Object.keys(verification).length) result.verification = verification;
   }
   return Object.keys(result).length ? result : null;
