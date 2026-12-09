@@ -122,7 +122,7 @@ test('an expired human request reports completed targets and the successful clos
   const second = await exec(powershellExecutable, ['-NoProfile', '-File', 'scripts/Get-ManualHandoffStatus.ps1',
     '-ExpectedRequestId', requestId], { cwd: root, windowsHide: true, timeout: 15000 });
   const incomplete = JSON.parse(second.stdout);
-  assert.equal(incomplete.requestState, 'window_closed');
+  assert.equal(incomplete.requestState, 'observation_unavailable', 'a missing closure event does not prove the window closed');
   assert.equal(incomplete.activeSessionCount, 0);
   assert.deepEqual(incomplete.unavailableTargets.map(target => target.origin), [missing]);
 });

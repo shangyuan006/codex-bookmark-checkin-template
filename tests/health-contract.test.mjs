@@ -15,18 +15,27 @@ function quotePowerShell(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-function runHealth(fixtureRoot, { mockWindowsState = false } = {}) {
+function runHealth(fixtureRoot, {
+  mockWindowsState = false,
+  scheduledTaskState = "Ready",
+  triggerIntervalMinutes = 60,
+  processQueryFails = false,
+  scheduledTaskQueryFails = false,
+  runKeyQueryFails = false,
+} = {}) {
   const schedulerScript = path.join(root, "scripts", "Start-UserScheduler.ps1");
-  const triggers = Array.from({ length: 16 }, (_, index) => {
-    const minutes = 8 * 60 + 5 + index * 60;
+  const triggers = Array.from({ length: Math.ceil((24 * 60 - (8 * 60 + 5)) / triggerIntervalMinutes) }, (_, index) => {
+    const minutes = 8 * 60 + 5 + index * triggerIntervalMinutes;
     const hour = String(Math.floor(minutes / 60)).padStart(2, "0");
     const minute = String(minutes % 60).padStart(2, "0");
     return `[pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskDailyTrigger' }; StartBoundary = '2026-01-01T${hour}:${minute}:00' }`;
   }).join(", ");
   const prelude = mockWindowsState ? [
-    `function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) [pscustomobject]@{ State = 'Ready'; Actions = @([pscustomobject]@{ Arguments = ${quotePowerShell(`-NoProfile -File "${schedulerScript}" -Once`)} }); Triggers = @(${triggers}) } }`,
-    "function Get-CimInstance { [CmdletBinding()] param([string]$ClassName) @() }",
-    "function Get-ItemProperty { [CmdletBinding()] param([string]$Path) [pscustomobject]@{} }",
+    scheduledTaskQueryFails
+      ? "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) throw 'PRIVATE_TASK_QUERY' }"
+      : `function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) [pscustomobject]@{ State = ${quotePowerShell(scheduledTaskState)}; Actions = @([pscustomobject]@{ Arguments = ${quotePowerShell(`-NoProfile -File "${schedulerScript}" -Once`)} }); Triggers = @(${triggers}) } }`,
+    `function Get-CimInstance { [CmdletBinding()] param([string]$ClassName) ${processQueryFails ? "throw 'PRIVATE_PROCESS_QUERY'" : '@()'} }`,
+    `function Get-ItemProperty { [CmdletBinding()] param([string]$Path) ${runKeyQueryFails ? "throw 'PRIVATE_RUN_KEY_QUERY'" : '[pscustomobject]@{}'} }`,
   ] : [];
   const command = [
     ...prelude,
@@ -258,6 +267,107 @@ test("health contract returns exit 0 only for today's complete result matching t
   assert.equal(result.report.checks.latestResultConfirmed, true);
   assert.equal(result.report.checks.runtimeIntegrityValid, true);
   assert.equal(result.report.runtimeIntegrity.baseline.status, 'absent');
+});
+
+for (const triggerIntervalMinutes of [30, 60]) {
+  test(`health validates a paused task's ${triggerIntervalMinutes}-minute triggers independently of readiness`, async context => {
+    const fixtureRoot = await createFixture();
+    context.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+    const configPath = path.join(fixtureRoot, "config", "config.json");
+    const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+    config.schedulerProbeIntervalMinutes = 30;
+    await fs.writeFile(configPath, JSON.stringify(config), "utf8");
+
+    const result = runHealth(fixtureRoot, {
+      mockWindowsState: true,
+      scheduledTaskState: "Disabled",
+      triggerIntervalMinutes,
+    });
+    const frequencyValid = triggerIntervalMinutes === 30;
+    assert.equal(result.exitCode, 2, result.stderr);
+    assert.equal(result.report.schedulerStatus, "paused");
+    assert.equal(result.report.schedulerMode, "windows_task_disabled");
+    assert.equal(result.report.scheduledTaskEnabled, false);
+    assert.equal(result.report.checks.schedulerReady, false);
+    assert.equal(result.report.schedulerProcessCount, 0);
+    assert.equal(result.report.watchdogProcessCount, 0);
+    assert.equal(result.report.schedulerExpectedProbeIntervalMinutes, 30);
+    assert.equal(result.report.schedulerTaskTriggerFrequencyValid, frequencyValid);
+    assert.equal(result.report.checks.schedulerTaskTriggerFrequencyValid, frequencyValid);
+    assert.deepEqual(result.report.failedChecks, [
+      "schedulerReady",
+      "schedulerUnique",
+      ...(!frequencyValid ? ["schedulerTaskTriggerFrequencyValid"] : []),
+      "schedulerHeartbeatFresh",
+    ]);
+  });
+}
+
+test('an explicitly expected pause is healthy without enabling the task or requiring a heartbeat', async context => {
+  const fixtureRoot = await createFixture();
+  context.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const configPath = path.join(fixtureRoot, 'config/config.json');
+  const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+  config.schedulerExpectedState = 'paused';
+  await fs.writeFile(configPath, JSON.stringify(config));
+  await fs.unlink(path.join(fixtureRoot, 'data/scheduler-heartbeat.json'));
+  const result = runHealth(fixtureRoot, { mockWindowsState: true, scheduledTaskState: 'Disabled' });
+  assert.equal(result.exitCode, 0, result.stdout + result.stderr);
+  assert.equal(result.report.schedulerPauseConfirmed, true);
+  assert.equal(result.report.schedulerExpectedState, 'paused');
+  assert.equal(result.report.schedulerStatus, 'paused');
+  assert.equal(result.report.scheduledTaskEnabled, false);
+  assert.deepEqual(result.report.failedChecks, []);
+});
+
+test('an expected pause does not hide an enabled task or broken trigger configuration', async context => {
+  const fixtureRoot = await createFixture();
+  context.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const configPath = path.join(fixtureRoot, 'config/config.json');
+  const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+  config.schedulerExpectedState = 'paused';
+  config.schedulerProbeIntervalMinutes = 30;
+  await fs.writeFile(configPath, JSON.stringify(config));
+  for (const scheduledTaskState of ['Ready', 'Disabled']) {
+    const result = runHealth(fixtureRoot, { mockWindowsState: true, scheduledTaskState, triggerIntervalMinutes: 60 });
+    assert.equal(result.exitCode, 2);
+    assert.ok(result.report.failedChecks.includes('schedulerTaskTriggerFrequencyValid'));
+    if (scheduledTaskState === 'Ready') assert.ok(result.report.failedChecks.includes('schedulerReady'));
+  }
+});
+
+for (const source of ['process', 'task', 'run_key']) {
+  test(`unavailable ${source} inventory preserves the rest of the health report without leaking errors`, async context => {
+    const fixtureRoot = await createFixture();
+    context.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+    const result = runHealth(fixtureRoot, { mockWindowsState: true,
+      processQueryFails: source === 'process', scheduledTaskQueryFails: source === 'task', runKeyQueryFails: source === 'run_key' });
+    assert.equal(result.exitCode, 3, result.stdout + result.stderr);
+    assert.equal(result.report.reason, 'checks_unavailable');
+    assert.equal(result.report.schedulerStatus, 'unknown');
+    assert.equal(result.report.latestBusinessComplete, true);
+    assert.equal(result.report.checks.schedulerReady, null);
+    assert.equal(result.report.checks.latestResultConfirmed, true);
+    assert.ok(result.report.unavailableChecks.includes({ process: 'schedulerProcessQueryAvailable',
+      task: 'schedulerTaskQueryAvailable', run_key: 'schedulerRunKeyQueryAvailable' }[source]));
+    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_/);
+  });
+}
+
+test('an expected pause remains unconfirmed when the registry startup query is denied', async context => {
+  const fixtureRoot = await createFixture();
+  context.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const configPath = path.join(fixtureRoot, 'config/config.json');
+  const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+  config.schedulerExpectedState = 'paused';
+  await fs.writeFile(configPath, JSON.stringify(config));
+  const result = runHealth(fixtureRoot, { mockWindowsState: true, scheduledTaskState: 'Disabled', runKeyQueryFails: true });
+  assert.equal(result.exitCode, 3, result.stdout + result.stderr);
+  assert.equal(result.report.schedulerPauseConfirmed, false);
+  assert.equal(result.report.checks.schedulerReady, null);
+  assert.equal(result.report.checks.schedulerHeartbeatFresh, null);
+  assert.deepEqual(result.report.failedChecks, []);
+  assert.ok(result.report.warnings.includes('scheduler_run_key_query_unavailable'));
 });
 
 test('health rejects inconsistent installed runtime dependencies', async context => {

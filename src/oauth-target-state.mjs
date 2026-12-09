@@ -4,11 +4,11 @@ const surfaces = new Set([
 ]);
 const flowPageKinds = new Set(['target_login', 'target_callback', 'target_page',
   'provider_login', 'provider_home', 'provider_sso', 'provider_authorization', 'provider_approval',
-  'provider_other', 'other_https', 'non_https', 'unavailable']);
+  'provider_other', 'provider_social_login', 'other_https', 'non_https', 'unavailable']);
 
 // Classify URLs in memory. Only these fixed categories may leave the browser
 // helper; callback parameters, provider request IDs and page text stay private.
-export function classifyOAuthFlowPage(page, origin, provider) {
+export function classifyOAuthFlowPage(page, origin, provider, { socialProvider } = {}) {
   try {
     if (!page || page.isClosed?.()) return 'unavailable';
     const url = new URL(page.url());
@@ -20,6 +20,8 @@ export function classifyOAuthFlowPage(page, origin, provider) {
     }
     const normalizedProvider = String(provider).toLowerCase().replace(/\s+/g, '');
     if (normalizedProvider === 'linuxdo') {
+      if (socialProvider === 'GitHub' && url.origin === 'https://github.com'
+        && /^\/(?:login(?:\/|$)|session(?:s)?(?:\/|$))/.test(url.pathname)) return 'provider_social_login';
       if (url.origin === 'https://connect.linux.do') {
         if (/^\/oauth2\/authorize\/?$/i.test(url.pathname)) return 'provider_authorization';
         if (/^\/oauth2\/approve\/[a-z0-9_-]{1,256}\/?$/i.test(url.pathname)) return 'provider_approval';
@@ -40,12 +42,12 @@ export function classifyOAuthFlowPage(page, origin, provider) {
   } catch { return 'unavailable'; }
 }
 
-export function describeOAuthFlowPages(context, origin, provider, { acceptPage = () => true, currentPage } = {}) {
+export function describeOAuthFlowPages(context, origin, provider, { acceptPage = () => true, currentPage, socialProvider } = {}) {
   try {
     return {
       flowPageKinds: [...new Set(context.pages().filter(page => !page.isClosed?.() && acceptPage(page))
-        .map(page => classifyOAuthFlowPage(page, origin, provider)))].slice(0, flowPageKinds.size),
-      currentPageKind: classifyOAuthFlowPage(currentPage, origin, provider),
+        .map(page => classifyOAuthFlowPage(page, origin, provider, { socialProvider })))].slice(0, flowPageKinds.size),
+      currentPageKind: classifyOAuthFlowPage(currentPage, origin, provider, { socialProvider }),
     };
   } catch { return { flowPageKinds: [], currentPageKind: 'unavailable' }; }
 }
@@ -84,7 +86,7 @@ export function sanitizeOAuthPageObservation(value) {
   const providerReturn = value?.providerReturnDiagnostics;
   const providerReturnDiagnostics = ['not_applicable', 'target_reached', 'callback_alias', 'provider_stalled', 'recovering_login',
     'login_required', 'resuming_sso', 'resuming_target', 'authorizing', 'authorization_departed',
-    'authorization_pending', 'flow_closed'].includes(providerReturn?.outcome)
+    'authorization_pending', 'social_login_pending', 'flow_closed'].includes(providerReturn?.outcome)
     ? { outcome: providerReturn.outcome,
       ...Object.fromEntries([['ssoVisits', 3], ['loginRecoveries', 1], ['restarts', 1]].map(([key, limit]) =>
         [key, Math.max(0, Math.min(limit, Math.round(Number(providerReturn[key]) || 0)))])) } : null;

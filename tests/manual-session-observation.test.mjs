@@ -164,6 +164,20 @@ test('persisted click outcomes retain known waiting phases and discard arbitrary
   assert.equal(sanitizeSubmissionDiagnostics({ clickOutcome: 'unreviewed_page_text' }), null);
 });
 
+test('failed report creation does not acknowledge publication or suppress the next observer report', async t => {
+  const f = await fixture(t), logs = path.join(f.root, 'logs');
+  await fs.rmdir(logs); await fs.writeFile(logs, 'fixture');
+  const inspect = async () => ({ status: 'unconfirmed', readiness: { buttonVisible: true, buttonEnabled: false } });
+  await assert.rejects(continueControlledManualSession(f.root, f.config, f.state, { inspect }));
+  const saved = JSON.parse(await fs.readFile(path.join(f.root, 'tmp/manual-continuation-progress.json'), 'utf8'));
+  assert.equal(saved.reportPublication, undefined);
+  await fs.unlink(logs); await fs.mkdir(logs);
+  await continueControlledManualSession(f.root, f.config, f.state, { readyOnly: true, inspect });
+  assert.equal((await fs.readdir(logs)).length, 1);
+  const after = JSON.parse(await fs.readFile(path.join(f.root, 'tmp/manual-continuation-progress.json'), 'utf8'));
+  assert.match(after.reportPublication.key, /^[a-f0-9]{64}$/);
+});
+
 for (const stage of ['rejected', 'checking', 'passed', 'awaiting_drag', 'absent']) {
   test(`submission protection reports the current Aliyun state without changing the lock: ${stage}`, async t => {
     const f = await fixture(t), scope = createSubmissionScope(f.config.submissionJournalPath, target, f.config);

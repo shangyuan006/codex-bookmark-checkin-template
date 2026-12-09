@@ -1,22 +1,26 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateRuntimeRules } from './runtime-rule-validation.mjs';
 
 const schema = JSON.parse(await fs.readFile(new URL('../shared/config-schema.json', import.meta.url), 'utf8'));
 export const resolveProjectRoot = () => path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const safeKey = key => /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) ? key : '[field]';
-export function validateRuntimeConfig(config, { strictUnknown = false } = {}) {
+export function validateRuntimeConfig(config, { strictUnknown = false, partial = false } = {}) {
   const issues = [];
   const add = (field, code, warning = false) => issues.push({ field, code, severity: warning ? 'warning' : 'error' });
   const inspect = (value, rule, field) => {
+    if (rule.$ref) rule = schema.$defs[rule.$ref.replace('#/$defs/', '')];
     const kinds = [].concat(rule.type ?? []);
     const matches = type => type === 'null' ? value === null : type === 'array' ? Array.isArray(value)
       : type === 'object' ? object(value) : type === 'integer' ? Number.isSafeInteger(value) : typeof value === type;
     if (kinds.length && !kinds.some(matches)) { add(field,'invalid_type'); return; }
     if (rule.enum && !rule.enum.includes(value)) add(field,'invalid_choice');
     if (typeof value === 'number' && (value < (rule.minimum ?? -Infinity) || value > (rule.maximum ?? Infinity))) add(field,'out_of_range');
-    if (typeof value === 'string' && (value.length > (rule.maxLength ?? Infinity) || /\0/.test(value))) add(field,'invalid_string');
+    if (typeof value === 'string' && (value.length < (rule.minLength ?? 0)
+      || value.length > (rule.maxLength ?? Infinity) || /\0/.test(value))) add(field,'invalid_string');
+    if (typeof value === 'string' && rule.pattern && !new RegExp(rule.pattern, 'u').test(value)) add(field,'invalid_format');
     if (rule.format === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) add(field,'invalid_time');
     if (rule.format === 'url' || rule.format === 'origin') {
       try { const u = new URL(value); if (!['http:','https:'].includes(u.protocol) || u.username || u.password
@@ -24,6 +28,7 @@ export function validateRuntimeConfig(config, { strictUnknown = false } = {}) {
       catch { add(field,'invalid_url'); }
     }
     if (Array.isArray(value)) {
+      if (value.length < (rule.minItems ?? 0)) add(field,'too_few_items');
       if (value.length > (rule.maxItems ?? Infinity)) add(field,'too_many_items');
       if (rule.items) for (const item of value) inspect(item,rule.items,field+'[]');
     }
@@ -32,7 +37,9 @@ export function validateRuntimeConfig(config, { strictUnknown = false } = {}) {
         if (rule.propertyNames) inspect(key,rule.propertyNames,field+'.[origin]');
         const child = rule.properties?.[key];
         if (child) inspect(item,child,field ? field+'.'+safeKey(key) : safeKey(key));
-        else if (rule.additionalProperties === false) add(field ? field+'.'+safeKey(key) : safeKey(key),'unknown_field',!strictUnknown);
+        else if (object(rule.additionalProperties)) inspect(item,rule.additionalProperties,field+'.[origin]');
+        else if (rule.additionalProperties === false) add(field ? field+'.'+safeKey(key) : safeKey(key),
+          'unknown_field', !strictUnknown && !field.includes('.[origin]'));
       }
     }
   };
@@ -44,6 +51,7 @@ export function validateRuntimeConfig(config, { strictUnknown = false } = {}) {
     }
   };
   inspect(config,schema,''); checkKeys(config);
+  if (object(config) && !partial) validateRuntimeRules(config, add);
   return { ok: !issues.some(issue => issue.severity === 'error'), issues };
 }
 

@@ -43,5 +43,7 @@ test("健康检查核对计划任务动作、触发频率且不要求空闲 hear
   assert.match(health, /scheduledTaskActionValid/);
   assert.match(health, /scheduledTaskTriggerFrequencyValid/);
   assert.match(health, /Compare-Object\s+-ReferenceObject\s+\$expectedTriggerMinutes/);
-  assert.match(health, /schedulerHeartbeatFresh\s*=\s*if \(\$useUserScheduler\)[\s\S]*?elseif \(\$scheduledTaskReady\) \{ \$true \}/);
+  assert.match(health, /schedulerHeartbeatFresh\s*=\s*if \(-not \$processQueryAvailable[\s\S]*?\{ \$null \}/);
+  assert.match(health, /schedulerHeartbeatFresh[\s\S]*?elseif \(\$schedulerExpectedState -eq 'paused'\) \{ \[bool\]\$schedulerPauseConfirmed \}/);
+  assert.match(health, /schedulerHeartbeatFresh[\s\S]*?elseif \(\$useUserScheduler\)[\s\S]*?elseif \(\$scheduledTaskReady\) \{ \$true \}/);
 });

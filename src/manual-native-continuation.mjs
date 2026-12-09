@@ -20,7 +20,9 @@ import { sanitizeSequentialClickDiagnostics } from './sequential-click-diagnosti
 import { checkinCycle } from './checkin-cycle.mjs';
 import { nativeInspectionFailure, parseNativeInspectionOutput } from './native-inspection-diagnostics.mjs';
 import { readSubmissionJournal, partitionSubmissions } from './submission-guard.mjs';
-import { manualObservationKey, mergeManualSessionDiagnostics } from './manual-session-diagnostics.mjs';
+import { manualReportPublication, mergeManualSessionDiagnostics } from './manual-session-diagnostics.mjs';
+import { resultDisplayReason } from './result-presentation.mjs';
+import { mergeNativeErrorRecovery } from './native-error-recovery.mjs';
 
 const execute = promisify(execFile);
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -150,19 +152,30 @@ export async function continueControlledManualSession(projectRoot, config, state
       ...(result.calendarProbe || previous?.calendarProbe ? { calendarProbe: result.calendarProbe ?? previous.calendarProbe } : {}),
       ...(firstSubmissionFailure ? { firstSubmissionFailure } : {}),
       ...(result.browserErrorRecovery || previous?.browserErrorRecovery
-        ? { browserErrorRecovery: result.browserErrorRecovery ?? previous.browserErrorRecovery } : {}),
+        ? { browserErrorRecovery: mergeNativeErrorRecovery(previous?.browserErrorRecovery, result.browserErrorRecovery) } : {}),
       actionAttempted: result.currentCycleSubmissionAttempted === false ? false : result.actionAttempted === true || previous?.actionAttempted === true,
       submissionAttempted: result.currentCycleSubmissionAttempted === false ? false : result.submissionAttempted === true || previous?.submissionAttempted === true });
+  }
+  for (const result of results) {
+    result.reason = resultDisplayReason(result);
+    for (const action of result.actionResults?.length === 1 ? result.actionResults : []) {
+      action.sessionDiagnostics = result.sessionDiagnostics;
+      action.reason = resultDisplayReason(action);
+    }
   }
   await fs.mkdir(path.dirname(progressPath), { recursive: true });
   // A pass never forgets an ambiguous click. Later passes can observe its
   // completion, but cannot turn the retained page into a second submission.
   const { atomicWriteJson } = await import('./security.mjs');
   const persisted = sanitizeForPersistence({ identity: state.launchMarker, results });
-  await atomicWriteJson(progressPath, persisted);
+  const publication = manualReportPublication(persisted.results,
+    saved?.identity === state.launchMarker ? saved.reportPublication : null, referenceNow ?? new Date(), { force: !readyOnly });
+  const priorPublication = saved?.identity === state.launchMarker ? saved.reportPublication : null;
+  await atomicWriteJson(progressPath, { ...persisted,
+    ...(publication.publish ? priorPublication ? { reportPublication: priorPublication } : {}
+      : { reportPublication: publication.state }) });
   const finishedAt = new Date().toISOString();
-  const changed = !readyOnly || saved?.identity !== state.launchMarker
-    || manualObservationKey(persisted.results) !== manualObservationKey(sanitizeForPersistence(previousResults));
+  const changed = publication.publish;
   if (changed) {
     const log = await createRunLog(path.join(projectRoot, 'logs'));
     const report = { runId: log.runId, startedAt, finishedAt, runState: 'final', isComplete: true, scopeComplete: false,
@@ -171,6 +184,9 @@ export async function continueControlledManualSession(projectRoot, config, state
       summary: summarizeResults(results), results };
     await writeRunResult(path.join(projectRoot, 'logs'), log, report, { updateLatest: false, reconcileLatest: true });
     await syncManualCompletion(projectRoot, report);
+    // Publication is acknowledged only after both the report and its queue
+    // reconciliation succeed. A failed write must remain retryable.
+    await atomicWriteJson(progressPath, { ...persisted, reportPublication: publication.state });
   }
   const completedCount = results.filter(result => validManualCompletion(result, referenceNow ?? new Date(), config)).length;
   const stillAbandoned = new Set((await readTodayAbandonment(projectRoot))?.origins ?? []);

@@ -225,6 +225,7 @@ test('final state rereads fresh completion and pending work without changing fil
   await f.write('logs/latest.json', report);
   assert.equal((await readCheckinFinalState(f.root, { now })).allCheckinsComplete, true);
   for (const [file, state] of [['tmp/manual-session.json', { targets: [{ origin }] }],
+    ['tmp/agentrouter-native-state.json', { accountKey: 'fixture' }],
     ['tmp/agentrouter-verification-fixture.json', { state: 'pending', date: '20261124', accountKey: 'fixture' }],
     ['tmp/manual-verification.json', { ...pending, targets: [{ origin: other }] }]]) {
     await f.write(file, state);
@@ -236,6 +237,13 @@ test('final state rereads fresh completion and pending work without changing fil
   }
   await f.write('tmp/manual-handoff.json', { sourceRunId: '20261124-fixture', state: 'awaiting_manual_handoff', targets: [{ origin }] });
   assert.equal((await readCheckinFinalState(f.root, { now })).readyToFinish, true, 'stale queue cannot hide fresh completion');
+  const nativeState = path.join(f.root, 'tmp/agentrouter-native-state.json');
+  await fs.writeFile(nativeState, '{broken');
+  const unreadable = await readCheckinFinalState(f.root, { now });
+  assert.equal(unreadable.readyToFinish, false);
+  assert.ok(unreadable.readErrors.includes('native_session'));
+  assert.equal(await fs.readFile(nativeState, 'utf8'), '{broken');
+  await fs.unlink(nativeState);
   assert.equal((await readCheckinFinalState(f.root, { now: new Date('2026-11-25T08:00:00Z') })).readyToFinish, false);
   await f.write('data/last-valid-bookmark-plan.json', { targets: [{ origin }, { origin: other }] });
   assert.deepEqual((await readCheckinFinalState(f.root, { now })).remainingTargets, [{ origin: other, status: 'missing' }]);

@@ -100,7 +100,8 @@ export async function previewRelease(root,bundle,{rollback=false}={}) {
 export async function assertNoManualSession(root) {
   // Updating while a user is handing over a profile risks losing a new rule or
   // evidence. Refuse even a stale pending handoff; the operator must resolve it.
-  for (const relative of ['tmp/manual-session.json', 'tmp/agentrouter-manual-state.json', 'tmp/manual-handoff-launch.json']) {
+  for (const relative of ['tmp/manual-session.json', 'tmp/agentrouter-manual-state.json',
+    'tmp/agentrouter-native-state.json', 'tmp/manual-handoff-launch.json']) {
     const stat = await fs.lstat(path.join(root, relative)).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
     if (stat) throw new Error('Resolve the active manual session before updating code');
   }

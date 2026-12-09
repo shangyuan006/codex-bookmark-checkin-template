@@ -14,6 +14,7 @@ import { syncManualCompletion } from "./manual-result-reconciliation.mjs";
 import { recordManualSessionClosure, dispatchRemainingManualHandoff } from './manual-session-lifecycle.mjs';
 import { continueCheckinOnSamePage, getSamePageManualRule, samePageManualTargetEligible, readSamePageReadiness, readSamePageLocationState, samePageActionLocator, samePageMaySubmit, samePageErrorCode, samePageCloseReason, samePageVerificationPending } from "./same-page-checkin.mjs";
 import { samePageSequentialStep, samePageSequentialResult } from './same-page-sequential.mjs';
+import { countManualTargetPages, manualTargetScopeFingerprint } from './manual-target-presence.mjs';
 export { samePageSequentialStep, samePageSequentialResult } from './same-page-sequential.mjs';
 
 export function selectSamePageManualTarget(handoff, config) {
@@ -111,6 +112,9 @@ async function runSession(root, config, handoff, item, sessionId) {
       isClosed: () => page.isClosed(), shouldClose, delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
       attentionAfterMs: rule.attentionAfterMs, rule, initialSubmissionAttempted: blocked,
       onStage: async progress => {
+        state.targetPagePresence = { identity: sessionId, checkedAt: new Date().toISOString(),
+          scopeFingerprint: manualTargetScopeFingerprint(state.targets),
+          counts: countManualTargetPages(context.pages(), state.targets) };
         Object.assign(state, progress, { windowRetained: !page.isClosed(), updatedAt: new Date().toISOString() });
         await atomicWriteJson(statePath, state);
       },

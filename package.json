@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
+    "test:browser": "node scripts/run-browser-fixtures.mjs",
     "health": "node src/health-cli.mjs",
     "preflight": "node src/preflight.mjs",
     "dry-run": "node src/index.mjs --dry-run",

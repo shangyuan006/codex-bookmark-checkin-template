@@ -26,6 +26,7 @@ export function sanitizeSubmissionDiagnostics(value) {
   for (const key of ['submissionRequestCount', 'submissionResponseCount', 'submissionRejectedCount',
     'sameOriginWriteRequestCount', 'sameOriginWriteResponseCount',
     'submissionAwaitingResponseCount', 'submissionResponseProcessingCount', 'submissionFailedRequestCount',
+    'submissionBodyUnconfirmedCount', 'submissionBodyTimeoutCount',
     'submissionPendingResponseCount', 'submissionVerificationRequiredCount', 'requestCount', 'rejectionCount',
     'verificationRejectionCount', 'pendingResponseCount', 'verificationRetryCount']) {
     if (Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 10000) result[key] = value[key];
@@ -39,12 +40,20 @@ export function sanitizeSubmissionDiagnostics(value) {
   if (action) result.action = action;
   if (['not_attempted', 'existing_intent', 'in_progress', 'not_dispatched',
     'click_returned', 'click_failed_or_uncertain'].includes(value.clickOutcome)) result.clickOutcome = value.clickOutcome;
-  if (['completed', 'protected', 'rejected_intent_released'].includes(value.outcome)) result.outcome = value.outcome;
+  if (['completed', 'protected', 'rejected_intent_released', 'challenge_budget_exhausted'].includes(value.outcome)) result.outcome = value.outcome;
   if (value.submissionGuard && typeof value.submissionGuard === 'object') {
     const guard = {};
     for (const key of ['blockedCount', 'readOnlyBlockedCount', 'intentBlockedCount', 'documentBlockedCount']) {
       const count = value.submissionGuard[key];
       if (Number.isInteger(count) && count >= 0 && count <= 10000) guard[key] = count;
+    }
+    const blocked = value.submissionGuard.lastBlockedRequest;
+    if (blocked && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(blocked.method)
+      && ['document', 'xhr', 'fetch', 'other'].includes(blocked.resourceType) && typeof blocked.navigation === 'boolean'
+      && ['configured_submission', 'action_path_match'].includes(blocked.endpointKind)
+      && ['read_only', 'intent_protected'].includes(blocked.reason)) {
+      guard.lastBlockedRequest = { method: blocked.method, resourceType: blocked.resourceType,
+        navigation: blocked.navigation, endpointKind: blocked.endpointKind, reason: blocked.reason };
     }
     if (Object.keys(guard).length) result.submissionGuard = guard;
   }
@@ -57,7 +66,10 @@ export function sanitizeSubmissionDiagnostics(value) {
     if (['cloudflare', 'aliyun', 'auto'].includes(value.verification.configuredProvider)) verification.configuredProvider = value.verification.configuredProvider;
     if (typeof value.verification.manualRequired === 'boolean') verification.manualRequired = value.verification.manualRequired;
     if (['absent','awaiting_trigger','awaiting_drag','checking','rejected','passed','visible_unknown'].includes(value.verification.widgetStage)) verification.widgetStage = value.verification.widgetStage;
-    for (const key of ['challengeFrameCount', 'challengeFrameDetachedCount', 'challengeFrameReplacementCount', 'challengeRequestFailedCount', 'probeCount']) {
+    if (['not_rejected', 'awaiting_verification', 'verification_active', 'settling', 'ready'].includes(value.verification.recoveryStage)) verification.recoveryStage = value.verification.recoveryStage;
+    if (Number.isInteger(value.verification.recoveryWaitMs) && value.verification.recoveryWaitMs >= 1000
+      && value.verification.recoveryWaitMs <= 30000) verification.recoveryWaitMs = value.verification.recoveryWaitMs;
+    for (const key of ['challengeFrameCount', 'challengeFrameDetachedCount', 'challengeFrameReplacementCount', 'challengeRequestFailedCount', 'probeCount', 'loadRetryCount']) {
       const count = value.verification[key];
       if (Number.isInteger(count) && count >= 0 && count <= 10000) verification[key] = count;
     }

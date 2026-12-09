@@ -1,9 +1,12 @@
 import { normalizePageDailyStatus, readPageDailyStatus } from './page-daily-status.mjs';
+import { normalizeReviewedPageStatus, readReviewedPageStatus, reviewedPageStatusReaders } from './reviewed-page-status.mjs';
 
 // Opt-in, reviewed same-origin GET endpoints only. Values and response bodies
 // stay in memory; reports contain fixed outcomes rather than private JSON.
 export function normalizeSequentialStatusCheck(raw, stepUrl) {
   if (raw == null) return null;
+  if (raw.transport != null && raw.reader !== 'page_daily_rewards') throw new Error('Explicit GET transport requires reviewed daily rewards');
+  if (reviewedPageStatusReaders.has(raw.reader)) return normalizeReviewedPageStatus(raw, stepUrl);
   let url;
   try { url = new URL(raw.url); } catch { throw new Error('顺序动作状态接口地址无效'); }
   if (raw.readOnly !== true || url.protocol !== 'https:' || url.origin !== new URL(stepUrl).origin
@@ -19,6 +22,10 @@ export function normalizeSequentialStatusCheck(raw, stepUrl) {
 }
 
 export async function readSequentialStatus(request, rule, { page, target, config } = {}) {
+  if (reviewedPageStatusReaders.has(rule.reader)) {
+    if (!page || !target) return { status: 'unconfirmed', failureCode: 'sequential_status_unconfirmed' };
+    return readReviewedPageStatus(page.context(), rule, target, config, { retainedPage: page });
+  }
   if (rule.reader === 'page_daily_date') {
     if (!page || !target) return { status: 'unconfirmed', failureCode: 'sequential_status_unconfirmed' };
     return readPageDailyStatus(page.context(), rule, target, config, { retainedPage: page });

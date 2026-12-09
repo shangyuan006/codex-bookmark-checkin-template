@@ -62,7 +62,7 @@ async function readWidgetState(command, nodes) {
 
 // Read-only CDP inspection penetrates both closed roots. Interaction remains a
 // normal mouse click on one visible, stable, unobstructed checkbox/label.
-export async function clickClosedShadowChallengeControl(page, expectedOrigin, { stableMs = 4000 } = {}) {
+export async function clickClosedShadowChallengeControl(page, expectedOrigin, { stableMs = 4000, beforeClick } = {}) {
   if (typeof page.context?.()?.newCDPSession !== 'function') return null;
   let client, childSession, frame, commandId = 0;
   const pending = new Map();
@@ -217,6 +217,10 @@ export async function clickClosedShadowChallengeControl(page, expectedOrigin, { 
                 || parentHit.frameId === frame.frameId && allowed.has(parentHit.backendNodeId);
               if (!allowed.has(hit.backendNodeId) || !parentClear) return result('challenge_obstructed');
               assertBookmarkNavigation(page.url(), [expectedOrigin]);
+              if (beforeClick) {
+                try { if (await beforeClick() !== true) return result('challenge_attempt_blocked'); }
+                catch { return result('challenge_reservation_failed'); }
+              }
               try { await page.mouse.click(x, y); }
               catch { return result('challenge_click_failed'); }
               return { clicked: true, outcome: 'challenge_checkbox_clicked', details: { ...details, frameStableMs: Date.now()-stableSince } };

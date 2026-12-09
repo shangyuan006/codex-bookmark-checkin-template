@@ -77,6 +77,9 @@
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/bearer"
       }
     },
     "newApiCheckinOrigins": {
@@ -103,24 +106,36 @@
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/piggoCalendar"
       }
     },
     "retainedLoginRules": {
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/retainedLogin"
       }
     },
     "idleUnlockRules": {
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/idleUnlock"
       }
     },
     "unsignedSubmissionRecoveryRules": {
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/unsignedRecovery"
       }
     },
     "reuseConfirmedSubmissionReceipts": {
@@ -138,6 +153,9 @@
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/siteCycle"
       }
     },
     "nativeOAuthCheckinOrigins": {
@@ -224,6 +242,9 @@
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/samePage"
       }
     },
     "preCheckinDismissRules": {
@@ -254,6 +275,9 @@
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/sequential"
       }
     },
     "dailyDashboardCheckinRules": {
@@ -268,7 +292,13 @@
     },
     "nativeChallengePreflight": {
       "type": "array",
-      "maxItems": 10000
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "nativeVisible": { "type": "boolean" }
+        }
+      }
     },
     "oauthCallbackOriginAliases": {
       "type": "object"
@@ -292,6 +322,9 @@
       "type": "object",
       "propertyNames": {
         "format": "origin"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/savedSession"
       }
     },
     "automaticOAuthProviders": {
@@ -592,6 +625,10 @@
       "minimum": 30,
       "maximum": 180
     },
+    "schedulerExpectedState": {
+      "type": "string",
+      "enum": ["active", "paused"]
+    },
     "failureScreenshots": {
       "type": "boolean"
     },
@@ -753,6 +790,718 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 604800000
+    }
+  },
+  "$defs": {
+    "ruleText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "exactPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^/(?!/)[^?#\\\\\\r\\n]*$"
+    },
+    "actionType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "piggoCalendar": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "expectedAccountFingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 30000
+        }
+      }
+    },
+    "retainedLogin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "password_form"
+          ]
+        },
+        "loginPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "returnPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "sessionPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "formSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "usernameSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "passwordSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "submitText": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "challengeSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 30000
+        }
+      }
+    },
+    "idleUnlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "password_srp"
+          ]
+        },
+        "lockedPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "returnPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "successPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "sessionPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "formSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "headingSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "headingText": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "usernameSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "passwordSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "submitText": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 30000
+        }
+      }
+    },
+    "samePage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "expectedPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "widgetSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "responseSelector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "actionName": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "actionTextPattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sequentialActionType": {
+          "$ref": "#/$defs/actionType"
+        },
+        "browserMode": {
+          "enum": [
+            "native",
+            "playwright"
+          ]
+        },
+        "verificationProvider": {
+          "enum": [
+            "cloudflare",
+            "aliyun",
+            "auto"
+          ]
+        },
+        "preferSamePage": {
+          "type": "boolean"
+        },
+        "nativeClickChallenge": {
+          "type": "boolean"
+        },
+        "allowSubmitWithoutChallenge": {
+          "type": "boolean"
+        },
+        "authenticatedActionFallback": {
+          "type": "boolean"
+        },
+        "verificationLoadRecovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["retry_control"] },
+            "errorText": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "retryText": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "challengePath": { "$ref": "#/$defs/exactPath" }
+          }
+        },
+        "startActionBeforeChallenge": {
+          "type": "boolean"
+        },
+        "siteReplaysAfterChallenge": {
+          "type": "boolean"
+        },
+        "retryRejectedVerification": {
+          "type": "boolean"
+        },
+        "attentionAfterMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 600000
+        },
+        "verificationTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 30000
+        },
+        "challengeFrameStableMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
+        }
+      }
+    },
+    "sessionRecovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "enum": [
+            "aliyun_esa"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 15000
+        }
+      }
+    },
+    "savedSession": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "new_api",
+            "bearer_refresh"
+          ]
+        },
+        "refreshPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "selfPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "userStorageKeys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "challengeRecovery": {
+          "$ref": "#/$defs/sessionRecovery"
+        }
+      }
+    },
+    "bearer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "refreshPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "selfPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "checkinPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "verificationAttempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "verificationDelayMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        }
+      }
+    },
+    "unsignedRecovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "reader": {
+          "enum": [
+            "piggo_calendar"
+          ]
+        },
+        "actionType": {
+          "$ref": "#/$defs/actionType"
+        }
+      }
+    },
+    "completionControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selector": {
+          "$ref": "#/$defs/ruleText"
+        },
+        "textPattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "matchByText": {
+          "type": "boolean"
+        },
+        "allowNonInteractive": {
+          "type": "boolean"
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[A-Za-z0-9_.-]{1,120}$"
+        },
+        "equals": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "includes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "urlIncludes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10
+          }
+        },
+        "statuses": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599
+          }
+        },
+        "successAny": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/condition"
+          }
+        }
+      }
+    },
+    "rejection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "urlPath": {
+          "$ref": "#/$defs/exactPath"
+        },
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10
+          }
+        },
+        "statuses": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 499
+          }
+        },
+        "rejectedAny": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/condition"
+          }
+        },
+        "verificationRequired": {
+          "type": "boolean"
+        }
+      }
+    },
+    "sequentialStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "url"
+        },
+        "actionType": {
+          "$ref": "#/$defs/actionType"
+        },
+        "actionTexts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "actionTags": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "actionTextPattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "entryNavigation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "homePath": {
+              "$ref": "#/$defs/exactPath"
+            },
+            "linkText": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "loginText": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          }
+        },
+        "completedControl": {
+          "$ref": "#/$defs/completionControl"
+        },
+        "dailyUnsignedControl": {
+          "$ref": "#/$defs/completionControl"
+        },
+        "statusCheck": {
+          "$ref": "#/$defs/sequentialStatus"
+        },
+        "completedTexts": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "successTexts": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "completedIncludes": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "successIncludes": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "responseEvidence": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/response"
+          }
+        },
+        "rejectionEvidence": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/rejection"
+          }
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 60000
+        },
+        "preferInteractive": {
+          "type": "boolean"
+        },
+        "disabledActionIsComplete": {
+          "type": "boolean"
+        },
+        "dailyCheckin": {
+          "type": "boolean"
+        },
+        "dailyQuotaZeroIsComplete": {
+          "type": "boolean"
+        },
+        "acceptGenericCheckinState": {
+          "type": "boolean"
+        },
+        "reloadOnUnconfirmed": {
+          "type": "boolean"
+        },
+        "dailyQuotaPattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "dailyQuotaMinimum": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "sequential": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/sequentialStep"
+          }
+        }
+      }
+    },
+    "siteCycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeZone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "resetAt": {
+          "type": "string",
+          "format": "time"
+        }
+      }
+    },
+    "sequentialStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "url"
+        },
+        "readOnly": {
+          "type": "boolean",
+          "enum": [
+            true
+          ]
+        },
+        "reader": {
+          "enum": [
+            "page_daily_date",
+            "page_daily_rewards",
+            "page_personal_rank"
+          ]
+        },
+        "pageFallback": {
+          "type": "boolean"
+        },
+        "transport": {
+          "enum": ["context_get"]
+        },
+        "signedField": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "accountLinkSelector": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "completedSelector": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "unsignedSelector": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "rankSelector": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "todaySelector": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "rankPattern": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "todayText": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unsignedRankPattern": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "useUnsignedControl": { "type": "boolean" },
+        "signedDateField": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "accountField": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "successField": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "successValue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "timeZone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "sessionHandshakePaths": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/exactPath"
+          }
+        },
+        "expectedAccountFingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
     }
   }
 }

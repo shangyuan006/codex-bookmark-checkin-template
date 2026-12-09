@@ -55,6 +55,7 @@ $items = @($config.nativeWafPreflightUrls | ForEach-Object {
         dailyFormCheckin = $false
         samePageCheckin = $false
         nativeMinimal = $false
+        nativeVisible = $false
         maxAttempts = 2
         profilePath = Resolve-NativeProfilePath $(if ($profileConfigured) { [string]$_.automationUserDataDir } else { '' })
         profileConfigured = $profileConfigured
@@ -127,6 +128,7 @@ $items += @($config.nativeChallengePreflight | ForEach-Object {
         dailyFormCheckin = $dailyFormCheckin
         samePageCheckin = $samePageCheckin
         nativeMinimal = [bool]$_.nativeMinimal
+        nativeVisible = [bool]$_.nativeVisible
         maxAttempts = if ($null -ne $_.maxAttempts) { [Math]::Max(1, [Math]::Min(2, [int]$_.maxAttempts)) } else { 2 }
         profilePath = Resolve-NativeProfilePath ([string]$_.automationUserDataDir)
         profileConfigured = -not [string]::IsNullOrWhiteSpace([string]$_.automationUserDataDir)
@@ -277,7 +279,7 @@ foreach ($item in $items) {
         $attemptFailure = $null
         try {
             $debugPort = Get-Random -Minimum 12000 -Maximum 32000
-            & (Join-Path $PSScriptRoot 'Open-PlainLoginChrome.ps1') -Offscreen -NativeMinimal:([bool]$item.nativeMinimal) -RemoteDebuggingPort $debugPort -UserDataDirOverride $profilePath -Urls @($url)
+            & (Join-Path $PSScriptRoot 'Open-PlainLoginChrome.ps1') -Offscreen:(-not [bool]$item.nativeVisible) -NativeMinimal:([bool]$item.nativeMinimal) -RemoteDebuggingPort $debugPort -UserDataDirOverride $profilePath -Urls @($url)
             Start-Sleep -Seconds 2
             try {
                 $inspectionText = & $node $inspector $debugPort $origin $attemptWait $attemptMode $actionConfigBase64 2>$null

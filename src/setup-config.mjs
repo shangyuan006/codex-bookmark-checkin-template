@@ -70,7 +70,7 @@ const publicRules = answers.useBuiltInSiteRules === false
   ? {}
   : await readJson(path.join(root, "config", "site-rules.public.json"), {});
 const localRules = await readJson(path.join(root, "config", "config.local.json"), {});
-assertRuntimeConfig(localRules, { strictUnknown: true });
+assertRuntimeConfig(localRules, { strictUnknown: true, partial: true });
 let config = deepMerge(deepMerge(deepMerge(defaults, publicRules), {
   mobileFolderNames: answers.mobileFolderNames,
   targetFolderNames: answers.targetFolderNames,

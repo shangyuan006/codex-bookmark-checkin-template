@@ -1,7 +1,15 @@
+const formatters = new Map();
 function parts(date, timeZone) {
-  return Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    timeZone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23',
-  }).formatToParts(date).filter(p=>p.type!=='literal').map(p=>[p.type,Number(p.value)]));
+  let formatter = formatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23',
+    });
+    if (formatters.size >= 32) formatters.delete(formatters.keys().next().value);
+    formatters.set(timeZone, formatter);
+  }
+  // Cache only the formatter, never a date or cycle: midnight and DST remain live.
+  return Object.fromEntries(formatter.formatToParts(date).filter(p=>p.type!=='literal').map(p=>[p.type,Number(p.value)]));
 }
 
 function localInstant(day, minutes, timeZone) {

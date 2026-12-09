@@ -8,6 +8,26 @@ export function classifyDocumentHttpStatus(status) {
     documentStatus: status, reason: `页面返回 HTTP ${status}，本轮不重复探测，等待后续核验` };
 }
 
+// One additional read-only check for reviewed daily page readers. A fresh
+// unsigned result can only enter the normal journal-guarded action runner.
+export async function recheckReviewedForbiddenPage(status, page, target, config, {
+  step, readStatus, pending = async () => [], continueActions,
+} = {}) {
+  if (status !== 403 || config.checkinObservationOnly || !step?.dailyCheckin
+    || step.entryNavigation || !['page_daily_rewards', 'page_personal_rank'].includes(step.statusCheck?.reader)
+    || step.statusCheck.readOnly !== true || !readStatus) return null;
+  let observed;
+  try {
+    if (new URL(page.url()).origin !== target.origin || new URL(step.url).origin !== target.origin) return null;
+    observed = await readStatus();
+    if (observed.status === 'already_signed' && observed.evidence?.authoritative === true && observed.evidence.binding) return observed;
+    if (observed.status !== 'not_signed' || config.checkinReadOnly || (await pending()).length) return null;
+  } catch { return null; }
+  // Action errors must reach the caller: a dispatched but unresolved submit
+  // cannot be relabelled as the original document's 403.
+  return continueActions({ requireAuthoritativeStatus: true });
+}
+
 export function classifyNavigationFailure(error) {
   const text = String(error?.message ?? error ?? '');
   if (/\b(?:ERR_CERT_[A-Z_]+|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|ERR_TLS_CERT_ALTNAME_INVALID)\b/.test(text)) {

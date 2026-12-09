@@ -25,6 +25,10 @@ function dailyUnsignedFormRule(raw) {
   if (raw.pendingChallenge != null && raw.pendingChallenge !== "turnstile") {
     throw new Error("daily unsigned form pending challenge must be turnstile");
   }
+  if (raw.reloadMissingChallengeOnce != null && (typeof raw.reloadMissingChallengeOnce !== 'boolean'
+    || raw.reloadMissingChallengeOnce && raw.pendingChallenge !== 'turnstile')) {
+    throw new Error('missing challenge recovery requires an explicit Turnstile boolean option');
+  }
   if (raw.continuationWaitMs != null && (!Number.isInteger(raw.continuationWaitMs)
     || raw.continuationWaitMs < 0 || raw.continuationWaitMs > 60000)) {
     throw new Error('daily unsigned form continuation wait must be between 0 and 60000 milliseconds');
@@ -54,6 +58,7 @@ function dailyUnsignedFormRule(raw) {
     emptyValueSelectors: selectors("emptyValueSelectors"), actionText, actionTexts: [...new Set([actionText, ...actionTexts])],
     ignoreActionDecorations: raw.ignoreActionDecorations === true, ...(pendingAction ? { pendingAction } : {}),
     ...(verifiedAction ? { verifiedAction } : {}),
+    ...(raw.reloadMissingChallengeOnce === true ? { reloadMissingChallengeOnce: true } : {}),
     ...(raw.continuationWaitMs > 0 ? { continuationWaitMs: raw.continuationWaitMs } : {}),
     ...(raw.pendingChallenge ? { pendingChallenge: raw.pendingChallenge } : {}) };
 }

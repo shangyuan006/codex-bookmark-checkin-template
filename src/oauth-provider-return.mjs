@@ -16,10 +16,12 @@ export async function continueOAuthProviderReturn(initialPage, origin, provider,
   recoverLogin = (page, timeout) => recoverSavedLinuxDoLogin(page, timeout, {
     socialProvider: config.linuxDoLoginRecovery?.socialProvider,
   }), waitForSso = waitForLinuxDoSsoTransition,
-  now = Date.now,
+  now = Date.now, providerLoginSubmitted = false,
 } = {}) {
   let page = initialPage;
   const linuxdo = /^linux[\s._/-]*do$/i.test(String(provider));
+  const socialOptions = { socialProvider: config.linuxDoLoginRecovery?.socialProvider };
+  let socialLoginBound = providerLoginSubmitted === true;
   let authorizationOutcome = null, providerAuthorizationChallengeOutcome = null;
   let providerAuthorizationChallengeClicks = 0, ssoVisits = 0, loginRecoveries = 0, restarts = 0;
   let authorizationVisits = 0, deadline = null;
@@ -37,7 +39,7 @@ export async function continueOAuthProviderReturn(initialPage, origin, provider,
   const remaining = () => Math.max(0, Math.min(deadline - now(), timeBudget.remainingMs('provider')));
 
   while (!page.isClosed?.()) {
-    const kind = classifyOAuthFlowPage(page, origin, provider);
+    const kind = classifyOAuthFlowPage(page, origin, provider, socialLoginBound ? socialOptions : {});
     if (kind.startsWith('target_')) return finish(true, 'target_reached');
     if (rewriteConfiguredOAuthCallbackUrl(page.url(), origin, config.oauthCallbackOriginAliases)) {
       return finish(true, 'callback_alias');
@@ -46,7 +48,22 @@ export async function continueOAuthProviderReturn(initialPage, origin, provider,
       return finish(true, 'not_applicable');
     }
     deadline ??= timeBudget.deadline('provider', waitMs);
-    if (remaining() <= 0) return linuxdo ? stalled() : finish(false, 'provider_stalled');
+    if (remaining() <= 0) {
+      if (kind === 'provider_social_login') {
+        onStage('linuxdo_social_login');
+        return finish(false, 'social_login_pending');
+      }
+      return linuxdo ? stalled() : finish(false, 'provider_stalled');
+    }
+
+    if (linuxdo && kind === 'provider_social_login') {
+      onStage('linuxdo_social_login');
+      progress('social_login_pending');
+      // Only observe the social page reached by this session's reserved login.
+      // GitHub credentials and consent remain outside the LinuxDO adapter.
+      await page.waitForTimeout(Math.min(500, remaining()));
+      continue;
+    }
 
     if (linuxdo && await requiresLogin(page, provider)) {
       authorizationOutcome = 'provider_login_required';
@@ -56,6 +73,8 @@ export async function continueOAuthProviderReturn(initialPage, origin, provider,
         progress('recovering_login');
         const login = await recoverLogin(page, Math.min(30_000, remaining()));
         if (login.recovered) continue;
+        socialLoginBound ||= login.submitted === true;
+        if (socialLoginBound && classifyOAuthFlowPage(page, origin, provider, socialOptions) === 'provider_social_login') continue;
         if (login.outcome === 'login_challenge_pending' || login.challengeObserved && !login.outcome) {
           onStage('linuxdo_login_challenge');
           return finish(false, 'login_required');

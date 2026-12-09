@@ -3,6 +3,7 @@ import { assertBookmarkNavigation, safeLogUrl } from './security.mjs';
 import { bindSuccessEvidence, stopAtConfiguredTerminal } from './checkin-evidence.mjs';
 import { beforePageSubmission } from './submission-guard.mjs';
 import { readAfterNavigation } from './page-state-read.mjs';
+import { recoverMissingDailyFormChallenge } from './daily-form-recovery.mjs';
 import {
   getConfiguredPreCheckinNavigationRule, navigateConfiguredPreCheckinPage,
   inspectConfiguredDailyUnsignedForm, inspectConfiguredFormCompletion, findConfiguredVerifiedFormAction,
@@ -78,6 +79,7 @@ export async function waitForConfiguredDailyFormEvidence(page, target, origin, c
 // Read-only continuation proves readiness; it never reserves an action intent.
 export async function runConfiguredDailyFormCheckin(page, target, config, {
   waitMs, terminalPath = () => null, advanceChallenge = null, retainedOnly = false,
+  allowMissingChallengeRecovery = config.checkinReadOnly !== true,
 } = {}) {
   const allowed = target.allowedOrigins ?? [target.origin];
   const effectiveUrl = await dailyFormTargetUrl(page, target, config);
@@ -101,7 +103,11 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
         reason: '浏览器请求被客户端拦截，未把错误页视为首页或签到完成', retryable: false });
     }
     if (rule.terminalPaths?.includes(new URL(page.url()).pathname)) return terminal(new URL(page.url()).pathname);
-    if (retainedOnly && new URL(page.url()).pathname !== rule.expectedPath) {
+    if (config.checkinReadOnly === true && new URL(page.url()).pathname !== rule.expectedPath) {
+      return finish({ status: 'needs_attention', failureCode: 'daily_form_readonly_entry_required',
+        reason: '只读核验保留当前页面，尚未取得当日签到表单，未导航或提交', retryable: false });
+    }
+    if (!config.checkinReadOnly && retainedOnly && new URL(page.url()).pathname !== rule.expectedPath) {
       if (!(rule.terminalMissingControlPaths ?? ['/', '/index.php']).includes(new URL(page.url()).pathname)) {
         return finish({ status: 'needs_attention', failureCode: 'daily_form_page_changed',
           reason: '保留页面尚不在签到表单，未重新导航或提交', retryable: false });
@@ -110,7 +116,7 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
       // never reload or reconstruct an existing verification-bearing form.
       navigation = await navigateConfiguredPreCheckinPage(page, target, origin, config);
     }
-    if (!retainedOnly) navigation = await navigateConfiguredPreCheckinPage(page, target, origin, config);
+    if (!config.checkinReadOnly && !retainedOnly) navigation = await navigateConfiguredPreCheckinPage(page, target, origin, config);
   }
   catch (error) {
     if (terminalPath()) return terminal(terminalPath());
@@ -124,7 +130,7 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
   const requestedWait = Number(waitMs ?? config.dailyFormWaitMs ?? 30000);
   let deadline = Date.now() + Math.max(0, Math.min(120000, Number.isFinite(requestedWait) ? requestedWait : 30000));
   const retainedFormUrl = page.url();
-  const retainedDocument = await page.evaluateHandle(() => document);
+  let retainedDocument = await page.evaluateHandle(() => document);
   const isRetainedDocument = async () => page.url() === retainedFormUrl
     && await retainedDocument.evaluate(original => original === document).catch(() => false);
   let ready = null;
@@ -186,6 +192,22 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
         continue;
       }
       if (Date.now() >= deadline) {
+        if (!diagnostics.missingChallengeRecovery && !diagnostics.submitted) {
+          const recovery = await recoverMissingDailyFormChallenge(page, target, config, rule, {
+            allowed: allowMissingChallengeRecovery, retainedOnly,
+          });
+          if (recovery) diagnostics.missingChallengeRecovery = recovery;
+          if (recovery?.attempted) {
+            if (!recovery.recovered) return finish({ status: 'needs_attention',
+              failureCode: 'daily_form_challenge_reload_unconfirmed',
+              reason: '验证组件缺失后已尝试一次重新加载，页面尚未确认恢复，未提交签到', retryable: false });
+            await retainedDocument.dispose();
+            retainedDocument = await page.evaluateHandle(() => document);
+            deadline = Date.now() + Math.max(1000, Math.min(60000, requestedWait || 30000));
+            nextChallengeAt = 0; challengeStopped = false;
+            continue;
+          }
+        }
         // A reviewed server form can finish verification just after the primary
         // wait. Re-read that exact document without reloading or reserving intent.
         if (!retainedOnly && !diagnostics.continuationUsed && diagnostics.readinessObserved && rule.dailyUnsignedForm.continuationWaitMs > 0) {

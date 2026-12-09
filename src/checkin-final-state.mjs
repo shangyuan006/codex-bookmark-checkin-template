@@ -6,6 +6,7 @@ import { expireCycleResult } from './checkin-cycle.mjs';
 import { readEffectiveBookmarkPlan } from './effective-bookmark-plan.mjs';
 import { buildCurrentPlan } from './current-plan.mjs';
 import { resultIdentity, normalizeReauthProvider } from './result-identity.mjs';
+import { readDailyScopedReports } from './daily-scoped-reports.mjs';
 
 function originOf(value) {
   try {
@@ -31,11 +32,12 @@ export async function readCheckinFinalState(root, { now = new Date() } = {}) {
       return null;
     }
   }
-  const [report, savedPlan, config, handoff, verification, abandonment, session, accountSession, launch, lock] = await Promise.all([
+  const [report, savedPlan, config, handoff, verification, abandonment, session, accountSession, nativeSession, launch, lock] = await Promise.all([
     ['logs/latest.json', 'report'], ['data/last-valid-bookmark-plan.json', 'plan'], ['config/config.json', 'config'],
     ['tmp/manual-handoff.json', 'handoff'], ['tmp/manual-verification.json', 'verification'],
     ['tmp/manual-abandon.json', 'abandonment'], ['tmp/manual-session.json', 'session'],
-    ['tmp/agentrouter-manual-state.json', 'account_session'], ['tmp/manual-handoff-launch.json', 'launch'],
+    ['tmp/agentrouter-manual-state.json', 'account_session'], ['tmp/agentrouter-native-state.json', 'native_session'],
+    ['tmp/manual-handoff-launch.json', 'launch'],
     ['tmp/run.lock', 'run_lock'],
   ].map(([file, label]) => read(file, label)));
   let plan = savedPlan, currentPlan;
@@ -73,6 +75,32 @@ export async function readCheckinFinalState(root, { now = new Date() } = {}) {
         && normalizeReauthProvider(value.provider) === expectedAccount.provider && value.actionType === 'reauth')
         && completed(value);
     } catch { return false; }
+  }
+  const scoped = await readDailyScopedReports(root, day, now, expected, plan?.planFingerprint);
+  readErrors.push(...scoped.errors);
+  for (const supplement of scoped.reports) for (const raw of supplement.results) {
+    const incoming = expireCycleResult(raw, config ?? {}, now, supplement.finishedAt);
+    const origin = incoming.origin, group = accountGroups.get(origin), existing = results.get(origin);
+    if (!group) {
+      if ((incoming.actionType ?? 'checkin') !== 'checkin' || (incoming.accountKey ?? 'default') !== 'default'
+        || incoming.accountResults?.length || !completed(incoming) || completed(existing)) continue;
+      results.set(origin, incoming);
+      continue;
+    }
+    const candidates = incoming.accountResults ?? [incoming];
+    const identityOf = account => { try { return account && resultIdentity({ ...account, origin }); } catch { return null; } };
+    if (!Array.isArray(candidates) || candidates.length > group.accounts.length
+      || candidates.some(account => !identityOf(account))
+      || new Set(candidates.map(identityOf)).size !== candidates.length
+      || candidates.some(account => !group.accounts.some(expectedAccount => accountComplete(account, origin, expectedAccount)))) continue;
+    const accounts = (existing?.accountResults ?? (existing ? [existing] : [])).filter(account =>
+      group.accounts.some(expectedAccount => accountComplete(account, origin, expectedAccount)));
+    for (const account of candidates) {
+      const identity = identityOf(account);
+      if (!accounts.some(current => identityOf(current) === identity)) accounts.push({ ...account, origin });
+    }
+    const complete = group.accounts.every(expectedAccount => accounts.filter(account => accountComplete(account, origin, expectedAccount)).length === 1);
+    results.set(origin, { origin, actionType: 'checkin', status: complete ? 'already_signed' : 'needs_attention', accountResults: accounts });
   }
   function originComplete(origin) {
     const result = results.get(origin), group = accountGroups.get(origin);
@@ -118,7 +146,7 @@ export async function readCheckinFinalState(root, { now = new Date() } = {}) {
   const remainingTargets = expected.filter(origin => !originComplete(origin) && !abandoned.has(origin))
     .map(origin => ({ origin, status: ['signed', 'already_signed'].includes(results.get(origin)?.status)
       ? 'unconfirmed' : results.get(origin)?.status ?? 'missing' }));
-  const activeSessionCount = [session, accountSession].filter(Boolean).length;
+  const activeSessionCount = [session, accountSession, nativeSession].filter(Boolean).length;
   const launchPending = !!launch && !['complete', 'completed', 'failed', 'closed', 'expired'].includes(launch.state);
   const reportFinal = current && report.runState === 'final' && report.isComplete === true
     && report.scopeComplete !== false && Array.isArray(report.results)

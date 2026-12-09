@@ -403,12 +403,12 @@ async function inspectNativeChallengeControls(page, expectedOrigin) {
   return { candidates, frameClickCandidates, details, readyFrameElement, readyFrame };
 }
 
-export async function clickVisibleNativeChallengeControl(page, expectedOrigin, rawRule) {
+export async function clickVisibleNativeChallengeControl(page, expectedOrigin, rawRule, { beforeClick } = {}) {
   const rule = normalizeNativeCheckinActionRule(rawRule);
   if (!rule.clickChallenge) return { clicked: false, outcome: "challenge_not_configured" };
   assertBookmarkNavigation(page.url(), [expectedOrigin]);
 
-  const closedShadow = await clickClosedShadowChallengeControl(page, expectedOrigin, { stableMs: rule.challengeFrameStableMs });
+  const closedShadow = await clickClosedShadowChallengeControl(page, expectedOrigin, { stableMs: rule.challengeFrameStableMs, beforeClick });
   if (closedShadow) {
     if (closedShadow.clicked) await confirmSameOriginAfterChallengeClick(page, expectedOrigin);
     return closedShadow;
@@ -460,6 +460,7 @@ export async function clickVisibleNativeChallengeControl(page, expectedOrigin, r
       }
       try {
         if (candidates.length === 1) {
+          if (beforeClick && await beforeClick() !== true) return { clicked: false, outcome: 'challenge_attempt_blocked', details: stableDetails };
           await candidates[0].click({ timeout: 5_000 });
           await confirmSameOriginAfterChallengeClick(page, expectedOrigin);
           return { clicked: true, outcome: "challenge_clicked", details: stableDetails };

@@ -87,7 +87,7 @@ function sequentialConfig(config) {
       rejectedAny: [{ path: 'msg', equals: 'Verification required' }] }], waitMs: 1000 }] } },
     samePageManualCheckinRules: { [origin]: { expectedPath: '/calendar', widgetSelector: '.verification',
       responseSelector: 'input[name=response]', sequentialActionType: 'daily_checkin', browserMode: 'native',
-      startActionBeforeChallenge: true, siteReplaysAfterChallenge: true, retryRejectedVerification: true } } };
+      startActionBeforeChallenge: true, siteReplaysAfterChallenge: true, retryRejectedVerification: true, verificationTimeoutMs: 1000 } } };
 }
 const rejected = { submissionsFrozen: true, allRejected: true, requestFailed: false, requestCount: 1,
   rejectionCount: 1, verificationRejectionCount: 1, pendingResponseCount: 0 };

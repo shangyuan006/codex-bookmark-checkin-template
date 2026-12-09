@@ -5,14 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson } from './security.mjs';
 import { acquireRunLock, releaseRunLock } from './run-lock.mjs';
-import { evidenceBinding, reconcileCheckinResult, isConfiguredTerminalCompletion, clearResolvedFailureFields } from './checkin-evidence.mjs';
+import { evidenceIdentity, evidenceBinding, reconcileCheckinResult, isConfiguredTerminalCompletion, clearResolvedFailureFields } from './checkin-evidence.mjs';
 import { sequentialActionType } from './sequential-action-evidence.mjs';
 import { safeErrorMessage } from './security.mjs';
 import { sanitizeOAuthPageObservation } from './oauth-target-state.mjs';
 import { localRunDate } from './retry-policy.mjs';
 import { resultDisplayReason } from './result-presentation.mjs';
 import { sanitizeSequentialClickDiagnostics, sanitizeSubmissionDiagnostics } from './sequential-click-diagnostics.mjs';
-import { sequentialVerificationRecoveryKey } from './sequential-verification-recovery.mjs';
+import { sequentialVerificationRecoveryKey, nativeReplayChallengeKey } from './sequential-verification-recovery.mjs';
 import { unsignedRecoveryReceipt, validStoredUnsignedRecovery } from './unsigned-recovery.mjs';
 
 export const SUBMISSION_SCOPE = Symbol('submissionScope');
@@ -42,6 +42,12 @@ export async function guardPageSubmissions(page,target,scope,{readOnly=false}={}
   const block = async (route, reason) => {
     diagnostics.blockedCount++; diagnostics[reason]++;
     if (route.request().isNavigationRequest?.()) diagnostics.documentBlockedCount++;
+    const request = route.request();
+    diagnostics.lastBlockedRequest = { method: request.method(),
+      resourceType: ['document', 'xhr', 'fetch'].includes(request.resourceType?.()) ? request.resourceType() : 'other',
+      navigation: request.isNavigationRequest?.() === true,
+      endpointKind: extraPaths.has(new URL(request.url()).pathname) ? 'configured_submission' : 'action_path_match',
+      reason: reason === 'readOnlyBlockedCount' ? 'read_only' : 'intent_protected' };
     await route.abort('blockedbyclient');
   };
   const handler = async route => {
@@ -128,7 +134,9 @@ export async function readSubmissionJournal(file) {
     if (journal?.version !== 1 || !Array.isArray(journal.entries)
       || new Set(journal.entries.map(entry=>entry?.id)).size!==journal.entries.length
       || journal.entries.some(entry => {
-        try { evidenceBinding({origin:entry.identity.siteOrigin,accountKey:entry.identity.accountKey,actionType:entry.identity.actionType}); }
+        // Stored identity validation does not need today's cycle. Recomputing
+        // it for every historical row makes each observer poll increasingly slow.
+        try { evidenceIdentity({origin:entry.identity.siteOrigin,accountKey:entry.identity.accountKey,actionType:entry.identity.actionType}); }
         catch { return true; }
         return !/^[a-f0-9-]{36}$/.test(entry?.id??'') || typeof entry.cycleId!=='string' || entry.cycleId.length>200
           || !entry.cycleId || !Number.isFinite(Date.parse(entry.startedAt??''))
@@ -136,6 +144,17 @@ export async function readSubmissionJournal(file) {
           || entry.history.some(event=>!event?.event||!Number.isFinite(Date.parse(event.at??'')))
           || !['intent','uncertain','confirmed','rejected'].includes(entry.state)
           || (entry.accountFingerprint != null && !/^[a-f0-9]{64}$/.test(entry.accountFingerprint))
+          || (entry.nativeChallenge != null && (entry.nativeChallenge.version !== 1
+            || Object.keys(entry.nativeChallenge).some(key => !['version', 'ruleKey', 'documentStartedAt', 'clickReservedAt', 'endedAt', 'outcome'].includes(key))
+            || !/^[a-f0-9]{64}$/.test(entry.nativeChallenge.ruleKey ?? '')
+            || !Number.isFinite(entry.nativeChallenge.documentStartedAt) || entry.nativeChallenge.documentStartedAt <= 0
+            || entry.nativeChallenge.documentStartedAt > Date.parse(entry.startedAt)
+            || entry.nativeChallenge.clickReservedAt != null && (!Number.isFinite(Date.parse(entry.nativeChallenge.clickReservedAt))
+              || Date.parse(entry.nativeChallenge.clickReservedAt) < Date.parse(entry.startedAt))
+            || entry.nativeChallenge.endedAt != null && (!Number.isFinite(Date.parse(entry.nativeChallenge.endedAt))
+              || Date.parse(entry.nativeChallenge.endedAt) < Date.parse(entry.startedAt)
+              || !/^challenge_[a-z_]{1,60}$/.test(entry.nativeChallenge.outcome ?? ''))
+            || entry.nativeChallenge.outcome != null && entry.nativeChallenge.endedAt == null))
           || (entry.unsignedRecovery != null && (!validStoredUnsignedRecovery(entry)
             || !/^[a-f0-9]{64}$/.test(entry.unsignedRecovery.receipt.id ?? '')
             || !Array.isArray(entry.unsignedRecovery.originalIntentIds) || entry.unsignedRecovery.originalIntentIds.length !== 1
@@ -296,6 +315,20 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
   const priorCycleEntries = new Set();
   const blockingEntries = journal => outstandingSubmissions(journal,identity)
     .filter(entry => !priorCycleEntries.has(entry.id));
+  const challengeEntry = (journal, { documentStartedAt, ruleKey, accountFingerprint } = {}) => {
+    const at = now(), cycleId = evidenceBinding(target, config, at).cycleId;
+    if (!profileBinding || !ruleKey || ruleKey !== nativeReplayChallengeKey(target, config)
+      || !Number.isFinite(documentStartedAt)) return null;
+    const { current } = partitionSubmissions(blockingEntries(journal), target, config, at);
+    if (current.length !== 1 || current[0].cycleId !== cycleId || current[0].profileBinding !== profileBinding
+      || current[0].accountFingerprint && current[0].accountFingerprint !== accountFingerprint
+      || current[0].nativeChallenge?.ruleKey !== ruleKey
+      || current[0].nativeChallenge?.documentStartedAt !== documentStartedAt
+      || journal.entries.some(entry => entry.cycleId === cycleId
+        && Object.keys(identity).every(key => entry.identity[key] === identity[key])
+        && (entry.nativeChallenge?.clickReservedAt || entry.nativeChallenge?.endedAt))) return null;
+    return current[0];
+  };
   async function change(operation) {
     const lease = await acquireRunLock(`${file}.lock`);
     try {
@@ -310,6 +343,52 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
     async pending() { return blockingEntries(await readSubmissionJournal(file)); },
     async allPending() { return outstandingSubmissions(await readSubmissionJournal(file),identity); },
     async confirmedReceipt() { return recoverConfirmedSubmission(await readSubmissionJournal(file),target,config,now()); },
+    async bindNativeChallengeDocument({ documentStartedAt, ruleKey } = {}) {
+      if (!intentId || !profileBinding || !ruleKey || ruleKey !== nativeReplayChallengeKey(target, config)) {
+        throw new Error('A reviewed active native replay intent is required');
+      }
+      await change(journal => {
+        const entry = journal.entries.find(item => item.id === intentId), at = now();
+        if (!entry || !pending(entry) || entry.profileBinding !== profileBinding
+          || entry.cycleId !== evidenceBinding(target, config, at).cycleId
+          || !Number.isFinite(documentStartedAt) || documentStartedAt <= 0
+          || documentStartedAt > Date.parse(entry.startedAt)
+          || entry.nativeChallenge && (entry.nativeChallenge.ruleKey !== ruleKey
+            || entry.nativeChallenge.documentStartedAt !== documentStartedAt)) {
+          throw new Error('Native replay document identity changed');
+        }
+        if (!entry.nativeChallenge) {
+          entry.nativeChallenge = { version: 1, ruleKey, documentStartedAt };
+          entry.history.push({ event: 'native_challenge_document_bound', at: at.toISOString() });
+        }
+      });
+    },
+    async nativeChallengeMayContinue(details) {
+      return !!challengeEntry(await readSubmissionJournal(file), details);
+    },
+    async reserveNativeChallengeClick(details) {
+      return change(journal => {
+        const entry = challengeEntry(journal, details);
+        if (!entry) return false;
+        entry.nativeChallenge.clickReservedAt = now().toISOString();
+        entry.history.push({ event: 'native_challenge_click_reserved', at: entry.nativeChallenge.clickReservedAt });
+        return true;
+      });
+    },
+    async finishNativeChallengeAttempt({ documentStartedAt, ruleKey } = {}, outcome) {
+      if (!ruleKey || ruleKey !== nativeReplayChallengeKey(target, config)
+        || !/^challenge_[a-z_]{1,60}$/.test(outcome ?? '')) return;
+      await change(journal => {
+        const at = now(), cycleId = evidenceBinding(target, config, at).cycleId;
+        const { current } = partitionSubmissions(blockingEntries(journal), target, config, at);
+        const entry = current.length === 1 && current[0];
+        if (!entry || entry.profileBinding !== profileBinding || entry.cycleId !== cycleId
+          || entry.nativeChallenge?.ruleKey !== ruleKey
+          || entry.nativeChallenge.documentStartedAt !== documentStartedAt || entry.nativeChallenge.endedAt) return;
+        entry.nativeChallenge.endedAt = at.toISOString(); entry.nativeChallenge.outcome = outcome;
+        entry.history.push({ event: 'native_challenge_attempt_ended', at: at.toISOString() });
+      });
+    },
     // Explicit daily continuation only: a fresh negative observation permits a
     // new cycle, never repeats an uncertain action in its original cycle. Old
     // entries remain unresolved and unchanged in the journal.
@@ -464,6 +543,9 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
           || observedAt < Date.parse(entry.startedAt) || observedAt > at.getTime() || at.getTime() - observedAt > 30000
           || ['siteOrigin', 'accountKey', 'actionType', 'cycleId', 'version'].some(key => proof.binding?.[key] !== expected[key])
           || proof.binding?.observedOrigin !== target.origin
+          || nativeReplayChallengeKey(target, config) && journal.entries.some(item => item.cycleId === expected.cycleId
+            && Object.keys(identity).every(key => item.identity[key] === identity[key])
+            && (item.nativeChallenge?.clickReservedAt || item.nativeChallenge?.endedAt))
           || journal.entries.some(item => item.cycleId === expected.cycleId && item.profileBinding === profileBinding
             && Object.keys(identity).every(key => item.identity[key] === identity[key])
             && item.history.some(event => event.event === 'verified_verification_retry'))) {

@@ -168,7 +168,11 @@ async function controlledFixture(t, config = visitConfig) {
 }
 
 test('controlled visit continuation reconciles the daily result and manual queue without another click', async t => {
-  const { dir, config, state } = await controlledFixture(t), runId = localRunDate() + '-000001';
+  // This test exercises reconciliation, not the opening-time boundary tested
+  // above. It must also pass when the suite runs before 08:00 locally.
+  const { dir, config, state } = await controlledFixture(t, {
+    visitCheckinRules: { [origin]: { after: '00:00', assumeSignedAfterVisit: true } },
+  }), runId = localRunDate() + '-000001';
   const pending = { runId, finishedAt: new Date().toISOString(), runState: 'final', isComplete: true, plannedTotal: 1,
     processedTotal: 1, results: [{ origin, status: 'error' }] };
   await fs.mkdir(path.join(dir, 'logs')); await fs.writeFile(path.join(dir, 'logs/latest.json'), JSON.stringify(pending));

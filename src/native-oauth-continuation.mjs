@@ -21,18 +21,20 @@ export async function continueRetainedNativeOAuth(context, origin, config, {
   timeBudget = createOAuthTimeBudget(), waitMs = 30_000,
   continueProvider = continueOAuthProviderReturn, confirmTarget = waitForOAuthTargetReturn,
   confirmExistingTarget = waitForOAuthTargetSession,
-  recoverLogin = recoverSavedLinuxDoLogin, reserveProviderLogin = async () => true,
+  recoverLogin = recoverSavedLinuxDoLogin, reserveProviderLogin = async () => true, providerLoginSubmitted = false,
 } = {}) {
-  const observations = currentPage => describeOAuthFlowPages(context, origin, 'LinuxDO', { currentPage });
+  const socialOptions = providerLoginSubmitted ? { socialProvider: config.linuxDoLoginRecovery?.socialProvider } : {};
+  const classify = page => classifyOAuthFlowPage(page, origin, 'LinuxDO', socialOptions);
+  const observations = currentPage => describeOAuthFlowPages(context, origin, 'LinuxDO', { currentPage, ...socialOptions });
   if (!Object.hasOwn(config.savedLoginSessionRules ?? {}, origin)
     && !config.reauthCheckinRules?.[origin]?.accountMenuSelector) {
     return { status: 'needs_attention', oauthStage: 'session_verification', continuationOutcome: 'confirmation_not_configured' };
   }
   const candidates = context.pages().filter(page => !page.isClosed?.() && [
     'target_login', 'target_callback', 'target_page', 'provider_login', 'provider_home',
-    'provider_sso', 'provider_authorization', 'provider_approval',
-  ].includes(classifyOAuthFlowPage(page, origin, 'LinuxDO')));
-  const targetPages = candidates.filter(page => classifyOAuthFlowPage(page, origin, 'LinuxDO').startsWith('target_'));
+    'provider_sso', 'provider_authorization', 'provider_approval', 'provider_social_login',
+  ].includes(classify(page)));
+  const targetPages = candidates.filter(page => classify(page).startsWith('target_'));
   const providerPages = candidates.filter(page => !targetPages.includes(page));
   const staleLogin = page => {
     try {
@@ -64,7 +66,7 @@ export async function continueRetainedNativeOAuth(context, origin, config, {
   let oauthStage = 'provider_authorization';
   let loginRecoveryOutcome;
   const result = await continueProvider(page, origin, 'LinuxDO', config, {
-    timeBudget, waitMs, onStage: stage => { oauthStage = stage; },
+    timeBudget, waitMs, providerLoginSubmitted, onStage: stage => { oauthStage = stage; },
     recoverLogin: async (activePage, timeout) => {
       if (!['GitHub', 'Google', 'Discord', 'Apple'].includes(config.linuxDoLoginRecovery?.socialProvider)) {
         loginRecoveryOutcome = 'login_not_configured';
@@ -73,6 +75,7 @@ export async function continueRetainedNativeOAuth(context, origin, config, {
       const login = await recoverLogin(activePage, timeout, {
         socialProvider: config.linuxDoLoginRecovery.socialProvider, beforeSubmit: reserveProviderLogin,
       });
+      if (login.submitted === true) socialOptions.socialProvider = config.linuxDoLoginRecovery.socialProvider;
       loginRecoveryOutcome = login.outcome ?? (login.recovered ? 'login_recovered'
         : login.challengeObserved ? 'login_challenge_pending' : login.submitted ? 'login_submitted' : 'login_required');
       return login;
@@ -132,7 +135,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === source) {
     if (browser.contexts().length !== 1) throw new Error('Native context not unique');
     if (flags.includes('--show-window')) {
       const page = browser.contexts()[0].pages().filter(page => {
-        try { return !page.isClosed() && [accounts[0].origin, 'https://linux.do', 'https://connect.linux.do'].includes(new URL(page.url()).origin); }
+        try { return !page.isClosed() && ['target_login', 'target_callback', 'target_page', 'provider_login', 'provider_home',
+          'provider_sso', 'provider_authorization', 'provider_approval', 'provider_social_login'].includes(classifyOAuthFlowPage(page, accounts[0].origin, 'LinuxDO',
+          state.providerLoginAttempt?.launchMarker === state.launchMarker
+            ? { socialProvider: config.linuxDoLoginRecovery?.socialProvider } : {})); }
         catch { return false; }
       }).at(-1);
       if (!page) throw new Error('Retained page missing');
@@ -148,7 +154,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === source) {
     const scope = { root, accountKey, profile: accounts[0].automationUserDataDir, port, provider: 'LinuxDO', native: true,
       stage: 'manual_target_oauth', launchMarker: state.launchMarker };
     const result = await budget.run(() => continueRetainedNativeOAuth(browser.contexts()[0], accounts[0].origin, config, {
-      timeBudget: budget, reserveProviderLogin: () => reserveRetainedProviderLogin(
+      timeBudget: budget, providerLoginSubmitted: state.providerLoginAttempt?.launchMarker === state.launchMarker,
+      reserveProviderLogin: () => reserveRetainedProviderLogin(
         path.join(root, 'tmp/agentrouter-manual-state.json'), scope),
     }));
     await recordOAuthHandoffCompletion(path.join(root, 'tmp/agentrouter-manual-state.json'), {

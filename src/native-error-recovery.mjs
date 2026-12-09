@@ -61,14 +61,32 @@ export async function selectNativeErrorPage(pages, target, config) {
 
 // Recover only a uniquely bound browser error, never a live verification form.
 // The caller persists attempted across observer passes, even if GET fails.
-export async function recoverNativeErrorPage(page, target, config, { currentPending = false, attempted = false, pages = [page] } = {}) {
+export async function recoverNativeErrorPage(page, target, config, { currentPending = false, attempted = false,
+  readOnly = config.checkinReadOnly === true, pages = [page] } = {}) {
   const code = await readNativeErrorDocument(page);
   if (!code) return null;
-  const result = { attempted, recovered: false, outcome: attempted ? 'already_attempted' : 'recovery_not_allowed' };
-  if (attempted || currentPending || !recoverable.has(code)
+  const errorCode = /^ERR_[A-Z_]{1,60}$/.test(code) ? code : undefined;
+  const result = { attempted, recovered: false, outcome: attempted ? 'already_attempted' : readOnly ? 'readonly_observation' : 'recovery_not_allowed',
+    ...(errorCode ? { errorCode } : {}) };
+  if (attempted || currentPending || readOnly || !recoverable.has(code)
     || await selectNativeErrorPage(pages, target, config) !== page) return result;
   const rule = recoveryRule(target, config);
   await page.goto(rule.destination, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs ?? 15000 }).catch(() => {});
   const recovered = page.url() === rule.destination && !await readNativeErrorDocument(page);
-  return { attempted: true, recovered, outcome: recovered ? 'entry_restored' : 'entry_restore_failed' };
+  return { attempted: true, recovered, outcome: recovered ? 'entry_restored' : 'entry_restore_failed',
+    ...(errorCode ? { errorCode } : {}) };
+}
+
+// Later observations cannot rewrite an earlier GET recovery as a failed attempt.
+// Retain the current observation separately using fixed, non-sensitive fields.
+export function mergeNativeErrorRecovery(previous, current) {
+  const sanitize = value => value && typeof value.attempted === 'boolean' && typeof value.recovered === 'boolean'
+    && ['already_attempted', 'recovery_not_allowed', 'readonly_observation', 'entry_restored', 'entry_restore_failed'].includes(value.outcome)
+    ? { attempted: value.attempted, recovered: value.recovered, outcome: value.outcome,
+      ...(/^ERR_[A-Z_]{1,60}$/.test(value.errorCode ?? '') ? { errorCode: value.errorCode } : {}) } : null;
+  const before = sanitize(previous), latest = sanitize(current);
+  if (!before) return latest;
+  if (!latest) return { ...before, ...(sanitize(previous.latestObservation) ? { latestObservation: sanitize(previous.latestObservation) } : {}) };
+  if (before.attempted) return { ...before, latestObservation: latest };
+  return latest;
 }

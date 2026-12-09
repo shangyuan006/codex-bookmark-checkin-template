@@ -24,6 +24,15 @@ function quotePowerShell(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
+async function preparePresenceFixture(scriptsDirectory, sourceDirectory) {
+  await Promise.all([
+    ...["ManualInteraction.ps1", "ManualVerification.ps1", "ResultContract.ps1", "CheckinContract.generated.ps1"]
+      .map(name => fs.copyFile(path.join(root, "scripts", name), path.join(scriptsDirectory, name))),
+    fs.writeFile(path.join(sourceDirectory, "manual-target-presence.mjs"),
+      "console.log(JSON.stringify(process.argv[2] === '--inspect' ? { counts: [1], reason: 'ready' } : { prepared: true }));\n", "utf8"),
+  ]);
+}
+
 function resolveAccount(accounts, accountKey) {
   const command = [
     "$ErrorActionPreference = 'Stop'",
@@ -208,6 +217,7 @@ test("provider handoff distinguishes CF verification, rate limits, and confirmed
           "function Wait-CheckinVisibleBrowserWindow { param($Config, $ProfilePath, $LaunchMarker) return [pscustomobject]@{ ProcessId = 123; ProcessStartedAt = (Get-Date).ToUniversalTime().ToString('o') } }",
         ].join("\r\n"), "utf8"),
         fs.writeFile(path.join(sourceDirectory, "prepare-native-browser-profile.mjs"), "process.exitCode = 0;\n", "utf8"),
+        preparePresenceFixture(scriptsDirectory, sourceDirectory),
         fs.writeFile(path.join(sourceDirectory, "oauth-provider-session.mjs"),
           `console.log(${JSON.stringify(JSON.stringify(probe))}); process.exitCode = ${probe.status === "unknown" ? 2 : 0};\n`, "utf8"),
         fs.writeFile(path.join(configDirectory, "config.json"), JSON.stringify({ agentrouterAccounts: [{
@@ -299,6 +309,7 @@ test("LinuxDO Agent Router stage tolerates private OAuth progress on stderr", as
         "exit 0",
       ].join("\r\n"), "utf8"),
       fs.writeFile(path.join(sourceDirectory, "prepare-native-browser-profile.mjs"), "process.exitCode = 0;\n", "utf8"),
+      preparePresenceFixture(scriptsDirectory, sourceDirectory),
       fs.writeFile(path.join(sourceDirectory, "probe-agentrouter-session.mjs"), "console.log(JSON.stringify({ action: 'resume' }));\n", "utf8"),
       fs.writeFile(path.join(sourceDirectory, "oauth-provider-session.mjs"), [
         "process.stdout.write(JSON.stringify({ status: 'unknown', attempts: 6 }) + '\\n');",
@@ -393,6 +404,7 @@ test("Agent Router OAuth failure rechecks the isolated target before opening a m
         "function Get-CimInstance { param($ClassName) return @() }; function Get-CheckinProfileBrowserProcesses { param($Config,$ProfilePath) return @() }",
       ].join("\r\n"), "utf8"),
       fs.writeFile(path.join(sourceDirectory, "prepare-native-browser-profile.mjs"), "process.exitCode = 0;\n", "utf8"),
+      preparePresenceFixture(scriptsDirectory, sourceDirectory),
       fs.writeFile(path.join(sourceDirectory, "oauth-provider-session.mjs"), "process.stdout.write(JSON.stringify({ status: 'valid' }) + '\\n');\n", "utf8"),
       fs.writeFile(path.join(sourceDirectory, "oauth-login.mjs"), [
         "process.stdout.write(JSON.stringify({ status: 'needs_attention', oauthStage: 'target_callback' }) + '\\n');",
@@ -467,6 +479,7 @@ test("LinuxDO provider helper skips the visible page when the existing session i
         "function Get-CimInstance { param($ClassName) return @() }; function Get-CheckinProfileBrowserProcesses { param($Config,$ProfilePath) return @() }",
       ].join("\r\n"), "utf8"),
       fs.writeFile(path.join(sourceDirectory, "prepare-native-browser-profile.mjs"), "process.exitCode = 0;\n", "utf8"),
+      preparePresenceFixture(scriptsDirectory, sourceDirectory),
       fs.writeFile(path.join(sourceDirectory, "oauth-provider-session.mjs"), "process.stdout.write(JSON.stringify({ status: 'valid' }) + '\\n');\n", "utf8"),
       fs.writeFile(path.join(configDirectory, "config.json"), JSON.stringify({
         agentrouterAccounts: [{
@@ -527,6 +540,7 @@ test("LinuxDO one-shot handoff continues automatically after a valid probe or na
           "function Wait-CheckinVisibleBrowserWindow { param($Config, $ProfilePath, $LaunchMarker) return [pscustomobject]@{ ProcessId = 123; ProcessStartedAt = [datetime]::UtcNow.ToString('o') } }",
         ].join("\r\n"), "utf8"),
         fs.writeFile(path.join(sourceDirectory, "prepare-native-browser-profile.mjs"), "process.exitCode = 0;\n", "utf8"),
+        preparePresenceFixture(scriptsDirectory, sourceDirectory),
         fs.writeFile(path.join(sourceDirectory, "oauth-provider-session.mjs"), [
           "import fs from 'node:fs';",
           `const file = ${JSON.stringify(path.join(tmpDirectory, "probe-count.txt"))};`,
@@ -704,6 +718,7 @@ test("LinuxDO provider helper does not open a visible page for an indeterminate 
         "function Wait-CheckinVisibleBrowserWindow { return [pscustomobject]@{ ProcessId = 4343; ProcessStartedAt = [datetime]::UtcNow.ToString('o') } }",
       ].join("\r\n"), "utf8"),
       fs.writeFile(path.join(sourceDirectory, "prepare-native-browser-profile.mjs"), "process.exitCode = 0;\n", "utf8"),
+      preparePresenceFixture(scriptsDirectory, sourceDirectory),
       fs.writeFile(path.join(sourceDirectory, "oauth-provider-session.mjs"), [
         "process.stdout.write(JSON.stringify({ status: 'unknown', attempts: 3 }) + '\\n');",
         "process.exitCode = 2;",
@@ -794,6 +809,7 @@ test("LinuxDO provider helper opens the manual page only after definitive invali
         "function Wait-CheckinVisibleBrowserWindow { return [pscustomobject]@{ ProcessId = 4343; ProcessStartedAt = [datetime]::UtcNow.ToString('o') } }",
       ].join("\r\n"), "utf8"),
       fs.writeFile(path.join(sourceDirectory, "prepare-native-browser-profile.mjs"), "process.exitCode = 0;\n", "utf8"),
+      preparePresenceFixture(scriptsDirectory, sourceDirectory),
       fs.writeFile(path.join(sourceDirectory, "oauth-provider-session.mjs"), "process.stdout.write(JSON.stringify({ status: 'invalid', attempts: 3 }) + '\\n');\n", "utf8"),
       fs.writeFile(path.join(configDirectory, "config.json"), JSON.stringify({
         agentrouterAccounts: [{

@@ -51,12 +51,17 @@ export function successEvidence(source,outcome,now=new Date()) {
   return {source,outcome,authoritative:source!=='user_rule',confirmedAt:now.toISOString()};
 }
 
-export function evidenceBinding(target, config={}, at=new Date(), actionType=target.actionType ?? 'checkin') {
+export function evidenceIdentity(target, actionType=target.actionType ?? 'checkin') {
   const origin = new URL(target.origin).origin;
   if (origin !== target.origin || !origin.startsWith('https://')) throw new Error('Evidence requires an HTTPS site origin');
   const accountKey = target.accountKey ?? 'default';
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(accountKey) || !/^[a-z][a-z0-9_-]{0,63}$/.test(actionType)) throw new Error('Evidence identity must be anonymous');
-  return {version:2, siteOrigin:origin, accountKey, actionType, cycleId:checkinCycle(origin,config,at).id};
+  return { siteOrigin:origin, accountKey, actionType };
+}
+
+export function evidenceBinding(target, config={}, at=new Date(), actionType=target.actionType ?? 'checkin') {
+  const identity = evidenceIdentity(target, actionType);
+  return {version:2, ...identity, cycleId:checkinCycle(identity.siteOrigin,config,at).id};
 }
 
 // Called only on a fresh, already-verified observation. Never manufacture a

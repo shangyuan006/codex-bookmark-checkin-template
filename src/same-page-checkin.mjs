@@ -1,5 +1,6 @@
 import { assertBookmarkNavigation } from "./security.mjs";
 import { sanitizeSequentialClickDiagnostics } from './sequential-click-diagnostics.mjs';
+import { hasCloudflareDomFrame } from './challenge-frame-state.mjs';
 
 export function getSamePageManualRule(target, config) {
   const raw = config.samePageManualCheckinRules?.[target.origin];
@@ -12,6 +13,28 @@ export function getSamePageManualRule(target, config) {
   }
   if (raw.verificationProvider != null && !['cloudflare', 'aliyun', 'auto'].includes(raw.verificationProvider)) {
     throw new Error('Unsupported same-page verification provider');
+  }
+  if (raw.actionTextPattern != null) {
+    let valid = false;
+    try { valid = typeof raw.actionTextPattern === 'string' && raw.actionTextPattern.length <= 200
+      && raw.actionTextPattern.startsWith('^') && raw.actionTextPattern.endsWith('$')
+      && !/[\r\n]/.test(raw.actionTextPattern) && !new RegExp(raw.actionTextPattern, 'u').test(''); }
+    catch { /* Do not expose the private pattern in a RegExp error. */ }
+    if (!valid) throw new Error('Invalid same-page action text pattern');
+  }
+  if (raw.authenticatedActionFallback === true && (raw.browserMode !== 'native' || !raw.sequentialActionType
+    || raw.siteReplaysAfterChallenge || raw.startActionBeforeChallenge || raw.allowSubmitWithoutChallenge)) {
+    throw new Error('Authenticated action fallback requires a native, verification-first sequential rule');
+  }
+  if (raw.verificationLoadRecovery != null) {
+    const recovery = raw.verificationLoadRecovery;
+    if (raw.authenticatedActionFallback !== true || !recovery || recovery.kind !== 'retry_control'
+      || ![recovery.errorText, recovery.retryText].every(value => typeof value === 'string' && value.trim() && value.length <= 200)
+      || typeof recovery.challengePath !== 'string' || !/^\/(?!\/)[^?#\\\r\n]+$/.test(recovery.challengePath)
+      || recovery.challengePath.includes('%') || new URL(recovery.challengePath, target.origin).pathname !== recovery.challengePath
+      || /logout|sign[-_]?out|delete|revoke|claim|draw|lottery/i.test(recovery.challengePath)) {
+      throw new Error('Verification load recovery requires an exact reviewed retry control and GET path');
+    }
   }
   return { ...raw, attentionAfterMs: Math.max(1000, Math.min(600_000, Number(raw.attentionAfterMs) || 120_000)) };
 }
@@ -27,6 +50,8 @@ export function samePageActionLocator(page, rule) {
 
 export function samePageMaySubmit(readiness, rule = {}) {
   if (!readiness?.buttonReady) return false;
+  if (readiness.verificationLoadFailed) return false;
+  if (rule.authenticatedActionFallback === true) return readiness.authenticatedActionReady === true;
   if (rule.siteReplaysAfterChallenge === true) {
     return rule.startActionBeforeChallenge === true && readiness.widgetPresent === false;
   }
@@ -38,13 +63,15 @@ export function createSamePageReadinessReader(page, target, rule, { readReady = 
   let absenceSince = null, documentStartedAt = null;
   return async () => {
     const ready = await readReady(page, target, rule);
-    if (rule.allowSubmitWithoutChallenge !== true) return ready;
-    if (!ready.challengeAbsentCandidate || !Number.isFinite(ready.documentStartedAt)
+    const candidate = rule.authenticatedActionFallback === true ? ready.authenticatedActionCandidate : ready.challengeAbsentCandidate;
+    if (rule.allowSubmitWithoutChallenge !== true && rule.authenticatedActionFallback !== true) return ready;
+    if (!candidate || !Number.isFinite(ready.documentStartedAt)
       || documentStartedAt !== ready.documentStartedAt) {
       absenceSince = null; documentStartedAt = ready.documentStartedAt;
     }
-    if (ready.challengeAbsentCandidate) absenceSince ??= now();
+    if (candidate) absenceSince ??= now();
     const stable = absenceSince !== null && now() - absenceSince >= 2000;
+    if (rule.authenticatedActionFallback === true) return { ...ready, authenticatedActionReady: candidate === true && stable };
     return { ...ready, challengeAbsentReady: ready.challengeAbsentCandidate === true && stable };
   };
 }
@@ -87,23 +114,31 @@ export async function readSamePageReadiness(page, target, rule) {
       return {
         aliyun: [...document.querySelectorAll('#aliyunCaptcha-window-popup,#aliyunCaptcha-window-embed,#aliyunCaptcha-mask')].some(shown),
         cloudflare: [...document.querySelectorAll('iframe[src]')].some(element => {
-          try { return new URL(element.src).hostname === 'challenges.cloudflare.com' && shown(element); } catch { return false; }
+          try { const url = new URL(element.src);
+            return url.protocol === 'https:' && url.hostname === 'challenges.cloudflare.com'
+              && !url.username && !url.password && shown(element); } catch { return false; }
         }),
       };
     });
     // frameElement also reaches an iframe mounted inside a closed shadow root.
-    for (const frame of page.frames()) {
+    for (const frame of page.frames?.() ?? []) {
       try {
-        if (new URL(frame.url()).hostname !== 'challenges.cloudflare.com') continue;
+        const url = new URL(frame.url());
+        if (url.protocol !== 'https:' || url.hostname !== 'challenges.cloudflare.com' || url.username || url.password) continue;
         const element = await frame.frameElement();
         try { visible.cloudflare ||= await element.isVisible(); } finally { await element.dispose(); }
       } catch { /* Replaced or unreadable frames remain unclassified. */ }
     }
+    // Do not gate the existing closed-root click helper on Playwright's later
+    // frame attachment. The helper still waits for its actual control to load.
+    if (!visible.cloudflare) visible.cloudflare = await hasCloudflareDomFrame(page) === true;
     provider = visible.aliyun && visible.cloudflare ? 'mixed' : visible.aliyun ? 'aliyun' : visible.cloudflare ? 'cloudflare' : 'unknown';
     response.widgetPresent ||= visible.aliyun || visible.cloudflare;
     response.widgetElementPresent ||= response.widgetPresent;
     response.verificationStage = response.widgetPresent ? 'visible_unknown' : 'absent';
   }
+  if (page.url() !== url) return { widgetPresent: false, responseReady: false, buttonReady: false,
+    pageStatus: 'unexpected_page', verificationProvider: 'unknown' };
   if (provider === 'aliyun') {
     response.verificationStage = await page.evaluate(selector => {
       const visible = element => { const r=element.getBoundingClientRect(),s=getComputedStyle(element);
@@ -124,6 +159,26 @@ export async function readSamePageReadiness(page, target, rule) {
   const actionCount = await action.count();
   const buttonVisible = actionCount === 1 && await action.isVisible();
   const buttonEnabled = buttonVisible && await action.isEnabled();
+  const loadState = rule.authenticatedActionFallback === true || rule.verificationLoadRecovery
+    ? await page.evaluate(errorText => {
+    const visible = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+      return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
+    const messages = [...document.querySelectorAll('[role="status"],[role="alert"]')].filter(visible)
+      .map(e => String(e.innerText ?? '').trim());
+    return { documentStartedAt: performance.timeOrigin, loaded: document.readyState === 'complete',
+      password: [...document.querySelectorAll('input[type=password]')].some(visible),
+      busy: [...document.querySelectorAll('[aria-busy=true],.ant-spin-spinning')].some(visible),
+      verificationLoadFailed: messages.some(text => text === errorText
+        || /^Human verification (?:failed to load|couldn't start|timed out)[\s.]/i.test(text)) };
+  }, rule.verificationLoadRecovery?.errorText ?? null) : { password: false, verificationLoadFailed: false };
+  if (rule.authenticatedActionFallback === true) {
+    response.authenticatedActionCandidate = loadState.loaded && !loadState.password && !loadState.busy
+      && !loadState.verificationLoadFailed && buttonEnabled;
+    response.documentStartedAt = loadState.documentStartedAt;
+    // This opt-in trusts only the site's exact enabled control as readiness;
+    // the runner separately requires a fresh account-bound reward read.
+    if (response.authenticatedActionCandidate) response.verificationStage = 'passed';
+  }
   let absence = {};
   if (rule.allowSubmitWithoutChallenge === true && buttonEnabled && !response.widgetElementPresent
     && !response.responseReady && !response.responseFieldPresent) {
@@ -143,10 +198,11 @@ export async function readSamePageReadiness(page, target, rule) {
           && [...form.elements].every(e => e.type === 'hidden' || e === element) };
     }, rule.expectedPath);
   }
-  return { ...response, ...absence, actionCount, buttonVisible, buttonEnabled,
+  return { ...response, ...absence, verificationLoadFailed: loadState.verificationLoadFailed, actionCount, buttonVisible, buttonEnabled,
     ...(provider ? { verificationProvider: provider } : {}),
-    buttonReady: buttonEnabled && page.url() === url,
-    pageStatus: !buttonVisible ? 'action_not_found' : !buttonEnabled ? 'button_disabled'
+    buttonReady: buttonEnabled && !loadState.password && !loadState.verificationLoadFailed && page.url() === url,
+    pageStatus: loadState.password ? 'login_required' : loadState.verificationLoadFailed ? 'verification_load_failed'
+      : !buttonVisible ? 'action_not_found' : !buttonEnabled ? 'button_disabled'
       : response.widgetPresent && !response.responseReady ? 'verification_required' : 'ready' };
 }
 

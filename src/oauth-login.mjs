@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { findBookmarkTarget } from "./bookmarks.mjs";
 import { launchAutomationContext } from "./automation-browser.mjs";
 import { processCandidate, dismissConfiguredPreCheckinOverlay } from "./browser.mjs";
-import { prepareOAuthTargetPage, readOAuthTargetSurface, describeOAuthFlowPages } from './oauth-target-state.mjs';
+import { prepareOAuthTargetPage, readOAuthTargetSurface, describeOAuthFlowPages, classifyOAuthFlowPage } from './oauth-target-state.mjs';
 import { waitForOAuthTargetSession, waitForOAuthTargetReturn } from './oauth-target-completion.mjs';
 import { continueOAuthProviderReturn } from './oauth-provider-return.mjs';
 import { connectOverCdpWithRetry } from "./native-cdp.mjs";
@@ -47,6 +47,7 @@ import { getConfiguredReauthAccounts, inspectConfiguredReauthRecovery } from './
 import { oauthRetryBudgetBinding, updateOAuthRetryBudget } from './oauth-retry-budget.mjs';
 import { assertOAuthHandoffIdentity, recordOAuthHandoffCompletion } from './oauth-handoff-identity.mjs';
 import { createOAuthTimeBudget, OAuthTimeBudgetError } from './oauth-time-budget.mjs';
+import { reserveRetainedProviderLogin } from './native-oauth-continuation.mjs';
 
 const sourceDirectory = path.dirname(fileURLToPath(import.meta.url));
 const rootDirectory = path.dirname(sourceDirectory);
@@ -112,10 +113,20 @@ const runtimeConfig = {
 const handoffStateFile = path.join(rootDirectory, 'tmp/agentrouter-manual-state.json');
 const handoffScope = { accountKey: accountId, profile: accountProfile, port: nativeCdpPort, provider, native: useNativeCdp,
   stage: diagnosticStageIndex >= 0 ? process.argv[diagnosticStageIndex + 1] : '', root: rootDirectory };
+let providerLoginSubmitted = false;
 if (nativeHandoff) {
   const state = JSON.parse(await fs.readFile(handoffStateFile, 'utf8'));
   assertOAuthHandoffIdentity(state, handoffScope);
   handoffScope.launchMarker = state.launchMarker;
+  providerLoginSubmitted = state.providerLoginAttempt?.launchMarker === state.launchMarker;
+}
+async function recoverConfiguredLinuxDoLogin(page, waitMs) {
+  const result = await recoverSavedLinuxDoLogin(page, waitMs, {
+    socialProvider: config.linuxDoLoginRecovery?.socialProvider,
+    ...(nativeHandoff ? { beforeSubmit: () => reserveRetainedProviderLogin(handoffStateFile, handoffScope) } : {}),
+  });
+  providerLoginSubmitted ||= result.submitted === true;
+  return result;
 }
 const retryBudgetMode = nativeHandoff ? 'handoff' : useNativeCdp ? 'native' : 'automatic';
 let connectedNativeBrowser = null;
@@ -402,9 +413,7 @@ async function runProviderOnlyFlow() {
     });
     await providerPage.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
     if (isLinuxDoLoginPage(providerPage)) {
-      const recovery = await recoverSavedLinuxDoLogin(providerPage, timeBudget.timeoutMs('provider', providerWaitMs), {
-        socialProvider: config.linuxDoLoginRecovery?.socialProvider,
-      });
+      const recovery = await recoverConfiguredLinuxDoLogin(providerPage, timeBudget.timeoutMs('provider', providerWaitMs));
       if (recovery.challengeObserved && !recovery.recovered) {
         setOAuthStage("linuxdo_login_challenge");
       }
@@ -478,6 +487,7 @@ if (providerOnly) {
   oauthFlowPages.add(page);
   readFlowPageObservation = () => describeOAuthFlowPages(context, origin, provider, {
     acceptPage: candidate => oauthFlowPages.has(candidate), currentPage: page,
+    ...(providerLoginSubmitted ? { socialProvider: config.linuxDoLoginRecovery?.socialProvider } : {}),
   });
   const reusedSession = await reuseExistingNativeTargetSession(page);
   if (reusedSession) {
@@ -630,13 +640,13 @@ if (providerOnly) {
     }
     for (let attempt = 0; attempt < 2 && isLinuxDoLoginPage(page); attempt += 1) {
       setOAuthStage("linuxdo_session");
-      const recovery = await recoverSavedLinuxDoLogin(page, timeBudget.timeoutMs('provider', providerWaitMs), {
-        socialProvider: config.linuxDoLoginRecovery?.socialProvider,
-      });
+      const recovery = await recoverConfiguredLinuxDoLogin(page, timeBudget.timeoutMs('provider', providerWaitMs));
       if (recovery.challengeObserved && !recovery.recovered) {
         setOAuthStage("linuxdo_login_challenge");
       }
       if (recovery.recovered) break;
+      if (providerLoginSubmitted && classifyOAuthFlowPage(page, origin, provider,
+        { socialProvider: config.linuxDoLoginRecovery?.socialProvider }) === 'provider_social_login') break;
       if (!isLinuxDoLoginPage(page)) throw new Error('LinuxDO login recovery left the login page without a verified session');
       if (!shouldRetryLinuxDoLoginRecovery(recovery)) break;
       await page.waitForTimeout(Math.min(3_000, providerWaitMs));
@@ -667,7 +677,7 @@ if (providerOnly) {
 
   const ssoReturnRule = configuredLinuxDoSsoChallengeRule(config, provider);
   const providerReturn = await continueOAuthProviderReturn(page, origin, provider, config, {
-    timeBudget, waitMs: providerWaitMs,
+    timeBudget, waitMs: providerWaitMs, providerLoginSubmitted, recoverLogin: recoverConfiguredLinuxDoLogin,
     ssoOptions: { allowFrameCoordinateFallback: allowLinuxDoSsoFrameClick,
       frameStableMs: ssoReturnRule.frameStableMs, maxChallengeClicks: ssoReturnRule.loginMaxClicks,
       challengeRetryDelayMs: ssoReturnRule.loginRetryDelayMs },

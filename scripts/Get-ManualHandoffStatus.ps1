@@ -66,7 +66,30 @@ foreach ($kind in @('ordinary', 'agentrouter')) {
     }
     $visible = @($processes | ForEach-Object { Get-Process -Id ([int]$_.ProcessId) -ErrorAction SilentlyContinue } | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Responding }).Count -gt 0
     $targets = if ($kind -eq 'agentrouter') { @([pscustomobject]@{ origin = [string]$account.origin; accountKey = [string]$state.accountKey }) } else { @($state.targets) }
-    $sessions += [pscustomobject]@{ identity = $identity; visible = $visible; targets = $targets }
+    $counts = $null
+    $presenceReason = if ($processes.Count -eq 0) { 'window_closed' } else { 'window_not_visible' }
+    if ($visible -and $processes.Count -gt 0) {
+        $presenceReason = 'observation_unavailable'
+        try {
+            $node = Resolve-CheckinNode $config
+            $rawPresence = @(& $node (Join-Path $root 'src\manual-target-presence.mjs') --inspect $kind $identity)
+            if ($LASTEXITCODE -eq 0) {
+                $observation = ($rawPresence -join [Environment]::NewLine) | ConvertFrom-Json
+                $counts = $observation.counts
+                $presenceReason = [string]$observation.reason
+            }
+        } catch { $counts = $null }
+    }
+    for ($index = 0; $index -lt $targets.Count; $index++) {
+        $present = $null -ne $counts -and @($counts).Count -eq $targets.Count -and @($counts)[$index] -eq 1
+        $targets[$index] | Add-Member -NotePropertyName targetPagePresent -NotePropertyValue $present -Force
+        $reason = if ($null -ne $counts -and @($counts).Count -eq $targets.Count) {
+            if (@($counts)[$index] -eq 0) { 'page_missing' } elseif (@($counts)[$index] -gt 1) { 'page_ambiguous' } else { 'ready' }
+        } else { $presenceReason }
+        $targets[$index] | Add-Member -NotePropertyName presenceReason -NotePropertyValue $reason -Force
+    }
+    $sessions += [pscustomobject]@{ identity = $identity; visible = $visible; targets = $targets
+        windowState = $(if ($visible) { 'visible' } elseif ($processes.Count -eq 0) { 'window_closed' } else { 'window_not_visible' }) }
 }
 $requests = if (Test-Path -LiteralPath $requestPath) { @(Get-Content -Raw -LiteralPath $requestPath | ConvertFrom-Json) } else { @() }
 $expected = @($requests | Where-Object requestId -CEQ $ExpectedRequestId | Select-Object -Last 1)

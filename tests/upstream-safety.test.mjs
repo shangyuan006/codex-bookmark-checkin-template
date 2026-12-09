@@ -210,7 +210,7 @@ test('release refuses a running task and a pending manual handoff',async t=>{
   try {await assert.rejects(applyRelease(base,bundle),/正在运行/);} finally {await releaseRunLock(lease);}
   await fs.writeFile(path.join(base,'tmp/manual-verification.json'),JSON.stringify({state:'pending_verification'}));await assert.rejects(applyRelease(base,bundle),/manual handoff/);
 });
-for (const marker of ['manual-session.json', 'agentrouter-manual-state.json', 'manual-handoff-launch.json']) {
+for (const marker of ['manual-session.json', 'agentrouter-manual-state.json', 'agentrouter-native-state.json', 'manual-handoff-launch.json']) {
   test(`release and rollback refuse active ${marker} without changing code`, async t => {
     const {base,bundle} = await releaseFixture(t);
     const applied = await applyRelease(base,bundle);

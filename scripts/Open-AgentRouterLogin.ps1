@@ -412,7 +412,7 @@ if ($provider -eq 'LinuxDO' -and $AgentRouterOnly) {
     $safeOAuthStages = @(
         'oauth_retry_budget_exhausted',
         'target_login', 'logout_verification', 'provider_button', 'login_challenge', 'provider_transition',
-        'linuxdo_session', 'linuxdo_login_challenge', 'linuxdo_provider_login_required', 'linuxdo_sso_stalled', 'provider_session',
+        'linuxdo_session', 'linuxdo_login_challenge', 'linuxdo_provider_login_required', 'linuxdo_social_login', 'linuxdo_sso_stalled', 'provider_session',
         'provider_authorization', 'target_callback',
         'session_verification', 'checkin_verification', 'completed'
     )
@@ -465,6 +465,7 @@ if ($provider -eq 'LinuxDO' -and $AgentRouterOnly) {
 $nativeOAuthHandoff = $provider -eq 'LinuxDO' -and -not $ProviderOnly
 $nativeDebugPort = if ($nativeOAuthHandoff) { Get-Random -Minimum 12000 -Maximum 32000 } else { 0 }
 $launchMarker = [guid]::NewGuid().ToString('N')
+$presencePort = 0
 $loginUrls = @('https://agentrouter.org/login')
 if ($provider -eq 'LinuxDO' -and $ProviderOnly) {
     $loginUrls = if ($providerChallengeHandoff) { @('https://linux.do/') } else { @('https://linux.do/login') }
@@ -482,7 +483,18 @@ $arguments = @(
     '--window-size=1400,900'
 )
 $arguments += $loginUrls
+if (-not $nativeOAuthHandoff) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    try { $listener.Start(); $presencePort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port }
+    finally { $listener.Stop() }
+    $presenceStage = if ($ProviderOnly) { 'provider' } else { 'agentrouter' }
+    $prepared = @(& $node (Join-Path $root 'src\manual-target-presence.mjs') --prepare-agentrouter $launchMarker ([string]$presencePort) $requestedAccountKey $presenceStage)
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to prepare identity-bound target page observation.' }
+    Start-Process -FilePath $node -ArgumentList @(('"' + (Join-Path $root 'src\manual-target-presence.mjs') + '"'),
+        '--serve-agentrouter', $launchMarker, [string]$presencePort) -WindowStyle Hidden | Out-Null
+}
 if ($nativeOAuthHandoff) { $arguments += "--remote-debugging-port=$nativeDebugPort" }
+if ($presencePort -gt 0) { $arguments += ('--load-extension=' + (Join-Path $root 'tmp\agentrouter-presence-extension')) }
 $process = Start-Process -FilePath ([string]$browser.Executable) -ArgumentList $arguments -PassThru
 $stableWindow = Wait-CheckinVisibleBrowserWindow `
     -Config $config `
@@ -519,6 +531,11 @@ if ($nativeOAuthHandoff) { $state.nativeDebugPort = $nativeDebugPort }
     ($state | ConvertTo-Json -Depth 4),
     [System.Text.UTF8Encoding]::new($false)
 )
+if (-not $nativeOAuthHandoff) {
+    . (Join-Path $PSScriptRoot 'ManualInteraction.ps1')
+    $presence = Wait-ManualPresenceAfterLaunch -Node $node -Root $root -Kind agentrouter -Identity $launchMarker
+    if ($presence.reason -ne 'ready') { Write-Warning (Get-ManualPresenceDiagnosticMessage $presence.reason) }
+}
 if ($nativeOAuthHandoff) {
     $watchScript = Join-Path $PSScriptRoot 'Watch-AgentRouterLogin.ps1'
     if (Test-Path -LiteralPath $watchScript) {
@@ -588,7 +605,7 @@ if ($nativeOAuthHandoff) {
     }
     $handoffStages = @('target_login', 'provider_button', 'provider_transition', 'login_challenge',
         'oauth_retry_budget_exhausted',
-        'linuxdo_session', 'linuxdo_login_challenge', 'linuxdo_provider_login_required', 'linuxdo_sso_stalled',
+        'linuxdo_session', 'linuxdo_login_challenge', 'linuxdo_provider_login_required', 'linuxdo_social_login', 'linuxdo_sso_stalled',
         'provider_authorization', 'target_callback', 'session_verification')
     $handoffStage = if ([string]$nativeResult.oauthStage -in $handoffStages) { [string]$nativeResult.oauthStage } else { 'unknown' }
     $state | Add-Member -NotePropertyName handoffStage -NotePropertyValue $handoffStage -Force

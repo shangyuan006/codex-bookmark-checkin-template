@@ -176,6 +176,7 @@ async function inspectWithPlaywright() {
     browserErrorRecovery = await recoverNativeErrorPage(page, recoveryTarget, config, {
       currentPending: partitionSubmissions(await recoveryScope.pending(), recoveryTarget, config).current.length > 0,
       attempted: process.argv.includes('--no-error-recovery'),
+      readOnly: config.checkinReadOnly === true || continuationOnly || inspectionMode.startsWith('verify-'),
       pages: browser.contexts().flatMap(context => context.pages()),
     });
     if (browserErrorRecovery && !browserErrorRecovery.recovered) {
@@ -240,10 +241,10 @@ async function inspectWithPlaywright() {
     const result = await continueNativeSamePage(page, { origin: expectedOrigin, allowedOrigins: [expectedOrigin] }, config, {
       deferCalendarProbe,
       readOnly: inspectionMode === 'verify-same-page', continuationOnly, nativeDebugPort: port, waitMs: maxWaitSeconds * 1000,
-      advanceChallenge: (activePage, origin) => clickVisibleNativeChallengeControl(activePage, origin, {
+      advanceChallenge: (activePage, origin, options) => clickVisibleNativeChallengeControl(activePage, origin, {
         actionTexts: ['签到'], clickChallenge: true,
         challengeFrameStableMs: config.samePageManualCheckinRules[origin].challengeFrameStableMs ?? 3000,
-      }),
+      }, options),
     });
     emit(result);
     return;
@@ -268,6 +269,10 @@ async function inspectWithPlaywright() {
         return runConfiguredDailyFormCheckin(page, target, active, {
           waitMs: maxWaitSeconds * 1000, terminalPath: () => blockedTerminalPath,
           retainedOnly: continuationOnly,
+          // Historical isolation may first request negative readiness. A normal
+          // execute pass may repair its empty form; real verification and the
+          // five-second observer remain strictly read-only with respect to GET.
+          allowMissingChallengeRecovery: inspectionMode === 'execute-daily-form' && !continuationOnly,
           advanceChallenge: continuationOnly ? null : (activePage, origin) => clickVisibleNativeChallengeControl(activePage, origin, {
             actionTexts: [config.preCheckinNavigationRules[origin].dailyUnsignedForm.actionText], clickChallenge: true,
           }),

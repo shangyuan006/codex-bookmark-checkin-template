@@ -139,9 +139,15 @@ if ($ControlledCheckin) {
     }
 }
 $manualNavigationEnabled = $false
+$launchMarker = [guid]::NewGuid().ToString('N')
+$presencePort = 0
 if ($TrackManualSession -and -not $ControlledCheckin) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    try { $listener.Start(); $presencePort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port }
+    finally { $listener.Stop() }
     [System.IO.Directory]::CreateDirectory((Split-Path -Parent $navigationInputPath)) | Out-Null
     $navigationInput = [ordered]@{
+        presence = @{ identity = $launchMarker; port = $presencePort }
         targets = @($items | Select-Object `
             @{ Name = 'origin'; Expression = { [string]$_.origin } }, `
             @{ Name = 'url'; Expression = { [string]$_.url } })
@@ -162,7 +168,6 @@ if ($TrackManualSession -and -not $ControlledCheckin) {
     }
 }
 $windowPosition = if ($Offscreen) { '-32000,-32000' } else { '60,60' }
-$launchMarker = [guid]::NewGuid().ToString('N')
 $arguments = @(
     "--user-data-dir=$($config.automationUserDataDir)",
     '--profile-directory=Default',
@@ -197,6 +202,10 @@ if ($manualNavigationEnabled) {
     $arguments += "--load-extension=$navigationExtensionPath"
 }
 $arguments += @($items | ForEach-Object { [string]$_.url })
+if ($presencePort -gt 0) {
+    Start-Process -FilePath $node -ArgumentList @(('"' + (Join-Path $root 'src\manual-target-presence.mjs') + '"'),
+        '--serve', $launchMarker, [string]$presencePort) -WindowStyle Hidden | Out-Null
+}
 
 $process = try {
     Start-Process -FilePath ([string]$browser.Executable) -ArgumentList $arguments -PassThru
@@ -247,5 +256,10 @@ if ($TrackManualSession) {
     $state.processStartedAt = [string]$stableWindow.ProcessStartedAt
     $state.windowReady = $true
     [System.IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+    if (-not $ControlledCheckin -and $manualNavigationEnabled) {
+        . (Join-Path $PSScriptRoot 'ManualInteraction.ps1')
+        $presence = Wait-ManualPresenceAfterLaunch -Node $node -Root $root -Kind ordinary -Identity $launchMarker
+        if ($presence.reason -ne 'ready') { Write-Warning (Get-ManualPresenceDiagnosticMessage $presence.reason) }
+    }
 }
 Write-Output "已使用无自动化标记的原生 $($browser.DisplayName) 打开 $(@($items).Count) 个待处理站点。"

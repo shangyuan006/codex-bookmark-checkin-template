@@ -10,8 +10,13 @@
 - 写入使用各模块现有的原子替换及锁。文件格式损坏时不把未知状态重置为“未提交”。
 - `run.lock` 使用 PID、进程启动时间和随机 nonce 识别所有者，不能只凭 PID 或修改时间回收。
 - 人工会话使用 `sessionId` 或 `launchMarker`，关窗信号和接续结果必须匹配该身份。旧窗口或旧信号不能操作新会话。
+- 原生 OAuth 的 `tmp/agentrouter-native-state.json` 也属于活动会话。最终状态、代码发布和回滚均检查它；记录存在或损坏时保留待处理状态，不自动删除来解除限制。
 - 时间有效性由消费者按当前运行日或 `checkin-cycle.mjs` 的站点周期校验，不能统一改为文件年龄或本机午夜。
 - 未列出显式版本字段的文件保持现有读写格式；未来迁移必须先增加兼容读入与故障恢复测试。
+
+当天单站或局部补充报告不会替换全量日报。`status:final` 只读扫描当天最终补充报告，校验范围、完成时间以及站点、账号、动作和周期绑定后补充完成计数；跨日、未来、重复身份和越界链接均不采纳。补充报告不能单独使全量日报变成已完成，也不覆盖已有权威完成证据。
+
+人工接续进度中的 `reportPublication` 仅保存报告比较哈希和时间。每次观察仍保存当前结果；普通按钮状态需稳定 15 秒，且距上次报告至少一分钟才发布。提交响应、验证阶段、登录和完成变化立即发布。该字段不参与签到决策或提交保护。
 
 ## 提交、结果与计划
 
@@ -25,8 +30,15 @@
 | `data/reauth-checkin-state.json`、`data/agentrouter-<accountKey>-state.json` | `reauth-checkin.mjs` / OAuth、分账号复核 | 当前写入 `version: 2`，兼容旧记录。按账号和日期保存退出、重新登录及奖励核验阶段；旧日期或仅登录成功不能判定今日奖励到账。 |
 | `data/qa-cache.json` | 问答缓存模块 / 问答适配器 | 本地答案缓存，不是签到证据。不能把它合并进跨站点提交记录。 |
 | `data/code-integrity.json` | `runtime-integrity.mjs` / 预检与发布检查 | `schemaVersion: 1`；保存代码指纹及版本信息。仅在审阅和验收后显式更新，不在发现差异时自动接受。 |
+| 提交日志同目录的 `daily-form-recovery.json` | `daily-form-recovery.mjs` / 原生表单执行 | `version: 1`；在 GET 前原子保存目标、账号和周期的哈希及尝试时间，每周期最多一次。失败也消耗次数；不保存表单值，不解除提交隔离，不作为完成证据。只读复核和观察进程不触发恢复。 |
+
+提交日志可选 `nativeChallenge` 保持旧记录兼容，包含 `version: 1`、`ruleKey`、`documentStartedAt`，以及点击预留时间 `clickReservedAt` 或尝试结束时间 `endedAt` 和固定 `outcome`。显式执行只可接续原文档已绑定但未消耗的一次 CF 点击；预留和结束均使用提交日志锁。一次实际点击、明确失败或超时后，同目标、账号、动作和周期的新意图也不能重用次数。旧未绑定记录不补绑为可点击，日志损坏时继续拒绝动作；这些字段不确认签到，也不解除提交保护。
+
+精确验证拒绝后的提交重试也检查 `nativeChallenge` 次数。额度已消耗时保留原意图，禁止创建无法继续自动验证的新提交；执行端先检查，提交日志锁内再次检查。`challenge_budget_exhausted` 仅解释转人工原因，不释放提交保护。
 
 ## 人工会话与接续
+
+`Get-ManualHandoffStatus.ps1` 的 `unavailableDiagnostics` 按目标返回固定原因和提示。扩展禁用、开发者模式关闭、回报缺失或过期、页面缺失或重复均不能标为 `window_closed`。只有已记录关闭或确知对应浏览器进程退出时，`requestState` 才使用 `window_closed`；其他不可观测状态使用 `observation_unavailable`，仍禁止发起未确认页面的人工请求。原生登录窗口打开后先等待一次会话绑定的扩展回报；失败仅给出原因并保留窗口，不修改浏览器设置。
 
 | 文件 | 写入 / 读取 | 格式、协调与生命周期 |
 | --- | --- | --- |
@@ -34,6 +46,7 @@
 | `tmp/manual-handoff-launch.json` | `ManualVerification.ps1` / 打开窗口与调度器 | `schemaVersion: 1`；启动租约含 `launchId`、PID 和启动时间。运行 Mutex 协调启动，只有匹配启动身份才移除。 |
 | `tmp/manual-handoff-launch-outcome.json` | `ManualVerification.ps1` / 人工状态查询 | `schemaVersion: 1`；固定状态 `window_ready`、`retrying`、`failed`。记录启动尝试及安全错误码，后续尝试更新。 |
 | `tmp/manual-session.json` | 项目浏览器启动器、`live-checkin-session.mjs` / 关闭、恢复与调度器 | 多模式兼容；同页会话当前为 `schemaVersion: 3`。运行 Mutex 和会话身份共同约束；必须确认窗口存在，不能只凭此文件要求用户操作。关闭保存和复核安排后才清理。 |
+| `tmp/passive-targets/<targetId>.json` | `passive-target-registry.mjs`，由日历、排名、奖励及会话只读探测调用 / `manual-target-presence.mjs` | `version: 1`；每个 CDP target 独立原子写入，无共享更新锁。创建后、导航前核对当前人工会话标记、调试端口、原标签和后台标签 ID、相同浏览器上下文及实时 inventory。登记最长有效 60 秒；只有当前会话、原标签和探测标签均匹配时才从人工计数排除。关闭后删除本标签记录；崩溃遗留、过期、损坏、跨会话或原标签丢失时不排除。无登记能力不妨碍只读探测，也不会把未知页面隐藏。 |
 | `tmp/close-manual-session.signal` | `Close-ManualLogin.ps1` / 同页会话进程 | 关闭命令绑定 `sessionId`，不匹配的命令不作用于新会话。不是签到完成证据。 |
 | `tmp/manual-continuation-progress.json` | `manual-native-continuation.mjs` / 关闭与接续调用方 | 原子写入 `identity` 和过滤后的 `results`，身份绑定 `launchMarker`。报告变化比较使用同样的过滤结果，包含子动作；合法的 `existing_intent` 等点击状态保留，过滤掉的字段不触发新报告。同一周期的 `sessionDiagnostics` 记录固定事件，保留最初 8 条与最近 56 条；每轮请求数独立记录，不跨轮相加。`calendarProbe` 只限制后台重复查询频率，不作为签到证据或重试许可。只有同一会话的结果可接续，不凭旧进度重试动作。 |
 | `tmp/manual-verification.json` | 关窗、同页会话与人工复核 / `Run-Checkin.ps1`、`manual-verification-guard.mjs` | `schemaVersion: 1`；保存 `pending_verification`、来源运行、目标和权威证据要求。消费范围必须对应待复核目标，不能直接启动绕过收尾。 |
@@ -51,6 +64,8 @@
 | `tmp/native-waf-preflight.json` | `Prepare-NativeWafSession.ps1`、`NativePreflightCheckpoint.ps1` / 主执行 | 原子检查点保留原始观测时间。完成证据按当天或站点周期复用；失败阻塞还必须绑定本次 `preflightAttemptId`，不跨尝试沿用。 |
 | `data/scheduler-state.json`、`scheduler-heartbeat.json` | `Start-UserScheduler.ps1`、安装与守护脚本 / 健康检查 | 调度 Mutex 保证单实例，心跳与上次运行状态分开。暂停、任务禁用、心跳过期和业务未完成分别诊断；代码更新不自动启用调度。 |
 | `data/notification-outbox/*.json`、`quarantine/` | `Submit-UnifiedCheckinReport.ps1` / `Invoke-CheckinNotificationOutbox.ps1` | 事件键去重，独立 outbox Mutex。失败保留重试，损坏条目隔离；已处理条目按 `outboxRetentionDays` 清理，默认 30 天。 |
+
+本地配置的 `schedulerExpectedState` 声明 `active`（默认）或 `paused`，不操作调度。健康检查以 `schedulerPauseConfirmed` 区分主动暂停与异常停止；暂停确认仍要求任务、启动入口及进程查询可用。查询失败返回 `null` 检查项、`unavailableChecks` 和固定告警，保留其余结果，不把未知状态当作正常停用。
 
 `outputs/` 中的看板与书签比较文件是派生产物，不作为提交授权来源。浏览器 Profile 和 OS 加密凭据由各自的存储机制维护，不属于可随意清理的 JSON 缓存。
 

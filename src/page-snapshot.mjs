@@ -57,6 +57,8 @@ export function readPageSnapshot(challengeSelector) {
     return { visible: visible(element), challengeLike, resolvedState, responsePresent, cloudflare };
   });
   return {
+    rateLimitText: [...document.querySelectorAll('[role="alert"], .alert, .error, .error-message')]
+      .filter(visible).map(element => String(element.innerText ?? '')).join(' ').slice(0, 3000),
     bodyText: fullText.slice(0, 30000), confirmedDailyText, unsignedTextObserved, hasTwoFactorControl, loginRequiredTextObserved,
     passwordInputs, hasPassword: passwordInputs, controlTexts, confirmedCheckinControl, challengeEvidence,
     loaded: document.readyState === 'complete',

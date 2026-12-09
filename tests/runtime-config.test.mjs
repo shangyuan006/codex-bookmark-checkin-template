@@ -57,11 +57,12 @@ test('preflight rejects false and null configuration instead of treating it as a
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
   await fs.mkdir(path.join(root,'config'));
   await fs.copyFile(new URL('../config/defaults.json',import.meta.url),path.join(root,'config/defaults.json'));
-  for(const value of [false,null]){
+  for(const value of [false,null,{piggoCalendarRules:{'https://private.example':{enabled:true,timeoutMs:'PRIVATE'}}}]){
     await fs.writeFile(path.join(root,'config/config.json'),JSON.stringify(value));
     const result=await promisify(execFile)(process.execPath,[path.resolve('src/preflight.mjs'),'--root',root,'--browser','Edge'],
       {env:{...process.env,LOCALAPPDATA:root},windowsHide:true}).catch(error=>({stdout:error.stdout}));
     const report=JSON.parse(result.stdout);
     assert.equal(report.configValidation.ok,false);assert.equal(report.checks.runtimeConfigValid,false);assert.equal(report.ready,false);
+    assert.doesNotMatch(JSON.stringify(report.configValidation),/PRIVATE|private\.example/);
   }
 });

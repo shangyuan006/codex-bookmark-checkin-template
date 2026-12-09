@@ -84,6 +84,101 @@ $after=Set-CheckinPrivatePermissions $root $config
 [pscustomobject]@{before=$before.ok;after=$after.ok} | ConvertTo-Json -Compress`,shell);
     assert.deepEqual(result,{before:false,after:true});
   });
+  test(`recognized Edge network ACL stays unchanged under ${label}`,{skip:process.platform!=='win32'},async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'private-acl-edge-'));
+    t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const result=await runScript(root,`
+$config=[pscustomobject]@{browser='edge';automationUserDataDir='data/profile'}
+foreach($name in @('Cache','Network','Shared Dictionary')) {
+    [void](New-Item -ItemType Directory -Path (Join-Path $root ('data/profile/Default/'+$name+'/nested')) -Force)
+    [void](New-Item -ItemType File -Path (Join-Path $root ('data/profile/Default/'+$name+'/nested/item')))
+}
+[void](Set-CheckinPrivatePermissions $root $config)
+$sid=[Security.Principal.SecurityIdentifier]::new((Get-CheckinEdgeNetworkCapabilitySid))
+foreach($name in @('Cache','Network','Shared Dictionary')) {
+    $item=Get-Item -LiteralPath (Join-Path $root ('data/profile/Default/'+$name))
+    $acl=Get-CheckinEntryAcl $item
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'Modify, Synchronize','ContainerInherit, ObjectInherit','None','Allow'))
+    Set-CheckinEntryAcl $item $acl
+}
+$entries=@(Get-CheckinPrivateTreeEntries @(Get-CheckinPrivatePaths $root $config))
+$before=@($entries | ForEach-Object {(Get-CheckinEntryAcl $_.item).Sddl}) -join '|'
+$report=Test-CheckinPrivatePermissions $root $config
+$after=@($entries | ForEach-Object {(Get-CheckinEntryAcl $_.item).Sddl}) -join '|'
+$scopes=@(Get-CheckinBrowserSandboxScopes @(Get-CheckinPrivatePaths $root $config) $config)
+$generic=[pscustomobject]@{AccessControlType='Allow';IdentityReference=$sid;FileSystemRights=-536805376}
+$genericExpected=Test-CheckinBrowserSandboxGrant $generic $sid.Value $scopes[0]
+$generic.FileSystemRights=268435456
+$genericAll=Test-CheckinBrowserSandboxGrant $generic $sid.Value $scopes[0]
+[pscustomobject]@{report=$report;unchanged=($before -eq $after);genericExpected=$genericExpected;genericAll=$genericAll}|ConvertTo-Json -Depth 6 -Compress`,shell);
+    assert.equal(result.report.ok,true); assert.deepEqual(result.report.issues,[]);
+    assert.equal(result.unchanged,true); assert.equal(result.genericExpected,true); assert.equal(result.genericAll,false);
+    assert.equal(result.report.browserSandboxRecognition,'available');
+    assert.deepEqual(result.report.recognizedBrowserSandboxPermissions.map(x=>x.directory),
+      ['Default/Cache','Default/Network','Default/Shared Dictionary']);
+    assert.ok(result.report.recognizedBrowserSandboxPermissions.every(x=>x.profile==='profile_1'
+      && x.capability==='lpacEdgeStableNetworkSandbox' && x.entryCount===3));
+    assert.doesNotMatch(JSON.stringify(result),/S-1-|private-acl-edge|item/);
+  });
+
+  const rejectedGrants=[
+    ['profile_root','data/profile','Modify','edge','expected'],
+    ['profile_default','data/profile/Default','Modify','edge','expected'],
+    ['runtime_data','data','Modify','edge','expected'],
+    ['logs','logs','Modify','edge','expected'],
+    ['sibling_directory','data/profile/Default/Network-backup','Modify','edge','expected'],
+    ['unconfigured_profile','data/unconfigured/Default/Network','Modify','edge','expected'],
+    ['different_browser','data/profile/Default/Network','Modify','chrome','expected'],
+    ['unknown_capability','data/profile/Default/Network','Modify','edge','unknown'],
+    ['everyone','data/profile/Default/Network','ReadAndExecute','edge','everyone'],
+    ['users','data/profile/Default/Network','ReadAndExecute','edge','users'],
+    ['full_control','data/profile/Default/Network','FullControl','edge','expected'],
+    ['change_acl_only','data/profile/Default/Network','ChangePermissions','edge','expected'],
+    ['take_ownership_only','data/profile/Default/Network','TakeOwnership','edge','expected'],
+    ['lookup_unavailable','data/profile/Default/Network','Modify','edge','unavailable'],
+    ['root_is_file','data/profile/Default/Network','Modify','edge','file'],
+  ];
+  for(const [scenario,relative,rights,browser,identity] of rejectedGrants){
+    test(`Edge ACL exception rejects ${scenario} under ${label}`,{skip:process.platform!=='win32'},async t=>{
+      const root=await fs.mkdtemp(path.join(os.tmpdir(),'private-acl-reject-'));
+      t.after(()=>fs.rm(root,{recursive:true,force:true}));
+      const result=await runScript(root,`
+$config=[pscustomobject]@{browser='${browser}';automationUserDataDir='data/profile'}
+[void](New-Item -ItemType Directory -Path (Join-Path $root 'data/profile/Default') -Force)
+$candidate=Join-Path $root '${relative}'
+[void](New-Item -ItemType ${identity==='file'?'File':'Directory'} -Path $candidate -Force)
+[void](Set-CheckinPrivatePermissions $root $config)
+$sidText=Get-CheckinEdgeNetworkCapabilitySid
+${identity==='unknown' ? "$sidText='S-1-15-3-1024-1-2-3-4-5-6-7-8'" : identity==='everyone' ? "$sidText='S-1-1-0'" : identity==='users' ? "$sidText='S-1-5-32-545'" : ''}
+$item=Get-Item -LiteralPath $candidate
+$acl=Get-CheckinEntryAcl $item
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sidText),'${rights}','Allow'))
+Set-CheckinEntryAcl $item $acl
+$before=(Get-CheckinEntryAcl $item).Sddl
+${identity==='unavailable' ? "function Get-CheckinEdgeNetworkCapabilitySid { throw 'lookup unavailable' }" : ''}
+$report=Test-CheckinPrivatePermissions $root $config
+[pscustomobject]@{report=$report;unchanged=($before -eq (Get-CheckinEntryAcl $item).Sddl)}|ConvertTo-Json -Depth 6 -Compress`,shell);
+      assert.equal(result.report.ok,false); assert.equal(result.unchanged,true);
+      assert.deepEqual(result.report.issues,[{directory:relative==='logs'?'logs':'data',reason:'other_principal_access'}]);
+      assert.deepEqual(result.report.recognizedBrowserSandboxPermissions,[]);
+      if(identity==='unavailable') assert.equal(result.report.browserSandboxRecognition,'unavailable');
+    });
+  }
+
+  test(`Edge network junction is rejected before reading the external ACL under ${label}`,{skip:process.platform!=='win32'},async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'private-acl-edge-link-'));
+    t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    await fs.mkdir(path.join(root,'data/profile/Default'),{recursive:true});
+    await fs.mkdir(path.join(root,'external'));
+    await fs.symlink(path.join(root,'external'),path.join(root,'data/profile/Default/Network'),'junction');
+    const result=await runScript(root,`
+$external=Get-Item -LiteralPath (Join-Path $root 'external')
+$before=(Get-CheckinEntryAcl $external).Sddl
+$report=Test-CheckinPrivatePermissions $root ([pscustomobject]@{browser='edge';automationUserDataDir='data/profile'})
+[pscustomobject]@{report=$report;unchanged=($before -eq (Get-CheckinEntryAcl $external).Sddl)}|ConvertTo-Json -Depth 5 -Compress`,shell);
+    assert.equal(result.report.ok,false); assert.equal(result.unchanged,true);
+    assert.deepEqual(result.report.issues,[{directory:'configuration',reason:'invalid_private_path'}]);
+  });
 }
 
 test('junction profiles are rejected before any permission or directory changes',{skip:process.platform!=='win32'},async t=>{

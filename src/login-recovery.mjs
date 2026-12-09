@@ -24,6 +24,7 @@ export const OAUTH_DIAGNOSTIC_STAGES = new Set([
   "linuxdo_session_rate_limited",
   "linuxdo_login_challenge",
   "linuxdo_provider_login_required",
+  "linuxdo_social_login",
   "linuxdo_sso_stalled",
   "provider_session",
   "github_autofill_missing",

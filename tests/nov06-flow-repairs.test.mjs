@@ -26,7 +26,7 @@ test('manual request expires after completion, window closure, or session replac
   const result = await powershell(`
     . ./scripts/ManualInteraction.ps1
     $now=[datetime]'${now.toISOString()}'
-    $session=[pscustomobject]@{identity=('a'*32);visible=$true;targets=@([pscustomobject]@{origin='${origin}'})}
+    $session=[pscustomobject]@{identity=('a'*32);visible=$true;targets=@([pscustomobject]@{origin='${origin}';targetPagePresent=$true})}
     $report=[pscustomobject]@{runId='20261106-120000';results=@([pscustomobject]@{origin='${origin}';status='interactive_challenge'})}
     $ready=Get-ManualInteractionStatus -Report $report -Sessions @($session) -Now $now
     $session.visible=$false
@@ -54,8 +54,8 @@ test('manual prompt combines only visible unresolved accounts, excluding today a
   const result = await powershell(`
     . ./scripts/ManualInteraction.ps1
     $sessions=@(
-      [pscustomobject]@{identity=('a'*32);visible=$true;targets=@([pscustomobject]@{origin='${origin}';accountKey='linuxdo'})},
-      [pscustomobject]@{identity=('b'*32);visible=$true;targets=@([pscustomobject]@{origin='https://other.example'})})
+      [pscustomobject]@{identity=('a'*32);visible=$true;targets=@([pscustomobject]@{origin='${origin}';accountKey='linuxdo';targetPagePresent=$true})},
+      [pscustomobject]@{identity=('b'*32);visible=$true;targets=@([pscustomobject]@{origin='https://other.example';targetPagePresent=$true})})
     Get-ManualInteractionStatus -Sessions $sessions -AbandonedOrigins @('https://other.example') | ConvertTo-Json -Depth 5 -Compress
   `);
   assert.equal(result.targets.length, 1);

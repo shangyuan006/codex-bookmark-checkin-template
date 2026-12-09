@@ -1,4 +1,5 @@
 import { sanitizeSubmissionDiagnostics, sanitizeSequentialClickDiagnostics } from './sequential-click-diagnostics.mjs';
+import { createHash } from 'node:crypto';
 
 const kinds = new Set(['observation', 'submission', 'verification', 'verification_recovery', 'completion']);
 const states = new Set(['signed', 'already_signed', 'not_signed', 'ready', 'unconfirmed', 'needs_attention',
@@ -22,13 +23,19 @@ function snapshot(value) {
   }
   for (const key of ['submissionRequestCount', 'submissionResponseCount', 'submissionRejectedCount',
     'submissionVerificationRequiredCount', 'verificationRetryCount', 'submissionAwaitingResponseCount',
-    'submissionResponseProcessingCount', 'submissionFailedRequestCount', 'submissionPendingResponseCount']) {
+    'submissionResponseProcessingCount', 'submissionFailedRequestCount', 'submissionPendingResponseCount',
+    'submissionBodyUnconfirmedCount', 'submissionBodyTimeoutCount']) {
     if (Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 10000) result[key] = value[key];
   }
   if (Number.isInteger(value.submissionResponseStatus) && value.submissionResponseStatus >= 100
     && value.submissionResponseStatus <= 599) result.submissionResponseStatus = value.submissionResponseStatus;
   if (stages.has(value.verificationStage)) result.verificationStage = value.verificationStage;
   if (['aliyun', 'cloudflare', 'unknown', 'mixed'].includes(value.provider)) result.provider = value.provider;
+  if (Array.isArray(value.publicErrorCodes)) {
+    const codes = [...new Set(value.publicErrorCodes.filter(code => Number.isInteger(code) && code >= 10000 && code <= 999999))].slice(0, 12);
+    if (codes.length) result.publicErrorCodes = codes;
+  }
+  if (typeof value.verificationClicked === 'boolean') result.verificationClicked = value.verificationClicked;
   if (value.submissionGuard) {
     const sanitized = sanitizeSubmissionDiagnostics({ submissionGuard: value.submissionGuard });
     if (sanitized?.submissionGuard) result.submissionGuard = sanitized.submissionGuard;
@@ -71,6 +78,11 @@ export function mergeManualSessionDiagnostics(previous, result, now = new Date()
       ?? diagnostic.firstSubmissionRequestAt ?? diagnostic.action?.startedAt);
   }
   const verification = diagnostic?.verification;
+  for (const item of [recovery?.verification, verification]) {
+    if (item?.publicErrorCodes?.length || typeof item?.click?.clicked === 'boolean') append('verification', {
+      provider: item.provider, publicErrorCodes: item.publicErrorCodes, verificationClicked: item.click?.clicked,
+    });
+  }
   const verificationStart = Date.parse(verification?.startedAt ?? '');
   if (Number.isFinite(verificationStart)) for (const event of verification.events ?? []) {
     const stage = event.kind.replace(/^widget_/, '');
@@ -79,9 +91,10 @@ export function mergeManualSessionDiagnostics(previous, result, now = new Date()
   }
   append('observation', { status: result?.status, failureCode: observed.failureCode,
     protected: result?.failureCode === 'submission_quarantined',
-    verificationStage: result?.readiness?.verificationStage ?? diagnostic?.verification?.widgetStage,
-    provider: diagnostic?.verification?.provider, buttonVisible: result?.readiness?.buttonVisible,
-    buttonEnabled: result?.readiness?.buttonEnabled });
+    verificationStage: observed?.readiness?.verificationStage ?? result?.readiness?.verificationStage ?? diagnostic?.verification?.widgetStage,
+    provider: observed?.readiness?.verificationProvider ?? diagnostic?.verification?.provider,
+    buttonVisible: observed?.readiness?.buttonVisible ?? result?.readiness?.buttonVisible,
+    buttonEnabled: observed?.readiness?.buttonEnabled ?? result?.readiness?.buttonEnabled });
   const completion = result?.actionResults?.length === 1 ? result.actionResults[0]?.evidence ?? result.evidence : result?.evidence;
   if (completionConfirmed && ['signed', 'already_signed'].includes(result?.status) && completion) append('completion', {
     status: result.status, source: completion.source,
@@ -106,4 +119,38 @@ export function manualObservationKey(results) {
       'continuationDiagnostics', 'sessionDiagnostics', 'readiness'].map(key => [key, result[key]])),
     ...(Array.isArray(result.actionResults) ? { actionResults: result.actionResults.map(observation) } : {}) });
   return JSON.stringify(results.map(result => stable(observation(result))));
+}
+
+// Only report publication is debounced. Every pass still persists its actual
+// observations, and neither this state nor its hashes can authorize a click.
+export function manualReportPublication(results, previous, now = new Date(), { force = false } = {}) {
+  const waiting = new Set(['ready', 'unconfirmed', 'needs_attention', 'interactive_challenge', 'managed_challenge', 'managed_challenge_timeout']);
+  const important = result => {
+    const value = { ...result };
+    if (waiting.has(value.status)) {
+      value.status = 'waiting'; delete value.reason;
+      if (/^same_page_(?:completion_unconfirmed|waiting_[a-z_]+)$/.test(value.failureCode ?? '')) delete value.failureCode;
+    }
+    if (value.readiness) value.readiness = { verificationStage: value.readiness.verificationStage,
+      provider: value.readiness.provider };
+    if (value.sessionDiagnostics) value.sessionDiagnostics = { ...value.sessionDiagnostics,
+      events: value.sessionDiagnostics.events.filter(event => event.kind !== 'observation') };
+    if (Array.isArray(value.actionResults)) value.actionResults = value.actionResults.map(important);
+    return value;
+  };
+  const withoutObservations = result => ({ ...result,
+    ...(result.sessionDiagnostics ? { sessionDiagnostics: { ...result.sessionDiagnostics,
+      events: result.sessionDiagnostics.events.filter(event => event.kind !== 'observation') } } : {}),
+    ...(Array.isArray(result.actionResults) ? { actionResults: result.actionResults.map(withoutObservations) } : {}) });
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const values = results.map(withoutObservations);
+  const key = hash(manualObservationKey(values)), criticalKey = hash(manualObservationKey(values.map(important)));
+  const at = now.getTime(), valid = previous && ['key', 'criticalKey'].every(field => /^[a-f0-9]{64}$/.test(previous[field] ?? ''))
+    && Number.isFinite(Date.parse(previous.publishedAt));
+  const candidateSince = valid && previous.candidateKey === key ? previous.candidateSince : now.toISOString();
+  const publish = force || !valid || criticalKey !== previous.criticalKey
+    || key !== previous.key && at - Date.parse(candidateSince) >= 15000 && at - Date.parse(previous.publishedAt) >= 60000;
+  return { publish, state: publish ? { key, criticalKey, publishedAt: now.toISOString() }
+    : { key: previous.key, criticalKey: previous.criticalKey, publishedAt: previous.publishedAt,
+      candidateKey: key, candidateSince } };
 }

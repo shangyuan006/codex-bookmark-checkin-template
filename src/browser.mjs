@@ -32,12 +32,14 @@ import { clickVisibleNativeChallengeControl } from "./native-checkin-action.mjs"
 import { watchNativeCheckinSubmissions, settleNativeVerificationRecovery, nativeSubmissionHandoff } from './native-checkin-recovery.mjs';
 import { readCloudflareFrameEvidence } from "./challenge-frame-state.mjs";
 import { readPageSnapshot, PAGE_CHALLENGE_SELECTOR } from './page-snapshot.mjs';
-import { classifyNavigationFailure, classifyDocumentHttpStatus, pausesUntilNextDay } from './site-availability.mjs';
+import { classifyNavigationFailure, classifyDocumentHttpStatus, pausesUntilNextDay, recheckReviewedForbiddenPage } from './site-availability.mjs';
 import { waitForConfiguredDailyFormEvidence } from './daily-form-checkin.mjs';
 import { inspectConfiguredManualCheckinRoute, discoverConfiguredManualCheckinRoute } from './manual-checkin-route.mjs';
 import { getCloudflareRecoveryRule, continueCloudflareRecovery, cloudflareRecoveryHandoff } from './cloudflare-recovery.mjs';
-import { readSequentialDailyQuota, sequentialCompletionKind, sequentialActionType, normalizeSequentialCompletedControl, sequentialCompletedControlMatches } from "./sequential-action-evidence.mjs";
-import { normalizeSequentialStatusCheck, readSequentialStatus } from './sequential-status.mjs';
+import { readSequentialDailyQuota, sequentialCompletionKind, sequentialActionType, sequentialCompletedControlMatches } from "./sequential-action-evidence.mjs";
+import { readSequentialStatus } from './sequential-status.mjs';
+import { inspectPersonalRankPage, personalRankState, selectPersonalRankActionCandidate } from './reviewed-page-status.mjs';
+import { getConfiguredSequentialActionRule } from './sequential-action-rules.mjs';
 import { createSequentialClickDiagnostics, sanitizeSubmissionDiagnostics } from './sequential-click-diagnostics.mjs';
 import {
   getConfiguredPreCheckinNavigationRule,
@@ -345,147 +347,7 @@ export function getConfiguredCheckinCaptchaDialogRule(target, activeOrigin, conf
   };
 }
 
-function normalizedSequentialTexts(values, label, maximum = 20) {
-  if (values == null) return [];
-  if (!Array.isArray(values)) throw new Error(`${label} 必须是数组`);
-  const normalized = [...new Set(values.map((value) => normalizeText(value)).filter(Boolean))];
-  if (normalized.length > maximum) throw new Error(`${label} 配置过多`);
-  if (normalized.some((value) => value.length > 120)) throw new Error(`${label} 包含过长文本`);
-  return normalized;
-}
-
-function normalizedSequentialTags(values, label, maximum = 8) {
-  if (values == null) return [];
-  if (!Array.isArray(values)) throw new Error(`${label} 必须是数组`);
-  const normalized = [...new Set(values.map((value) => String(value ?? "").trim().toUpperCase()).filter(Boolean))];
-  if (normalized.length > maximum || normalized.some((value) => !/^[A-Z][A-Z0-9-]{0,31}$/.test(value))) {
-    throw new Error(`${label} 包含无效标签`);
-  }
-  return normalized;
-}
-
-function normalizeSequentialSuccessCondition(raw) {
-  const pathValue = String(raw?.path || "").trim();
-  if (!/^[A-Za-z0-9_.-]{1,120}$/.test(pathValue)) {
-    throw new Error("顺序动作响应成功字段路径无效");
-  }
-  const hasEquals = Object.hasOwn(raw ?? {}, "equals");
-  const includes = String(raw?.includes ?? "").trim();
-  if (!hasEquals && !includes) throw new Error("顺序动作响应成功条件缺少 equals 或 includes");
-  if (includes.length > 120) throw new Error("顺序动作响应成功条件过长");
-  return {
-    path: pathValue,
-    ...(hasEquals ? { equals: raw.equals } : {}),
-    ...(includes ? { includes } : {}),
-  };
-}
-
-function normalizeSequentialResponseEvidence(raw) {
-  const urlIncludes = String(raw?.urlIncludes || "").trim().toLowerCase();
-  if (!urlIncludes || urlIncludes.length > 160 || /[\u0000-\u001f\u007f]/.test(urlIncludes)) {
-    throw new Error("顺序动作响应 URL 特征无效");
-  }
-  const methods = normalizedSequentialTexts(raw.methods ?? ["POST"], "顺序动作响应方法", 6)
-    .map((value) => value.toUpperCase());
-  if (methods.some((value) => !/^[A-Z]{3,10}$/.test(value))) {
-    throw new Error("顺序动作响应方法无效");
-  }
-  const statuses = [...new Set((raw.statuses ?? []).map((value) => Number(value)))];
-  if (statuses.some((value) => !Number.isInteger(value) || value < 100 || value > 599)) {
-    throw new Error("顺序动作响应状态码无效");
-  }
-  const successAny = (raw.successAny ?? []).map(normalizeSequentialSuccessCondition);
-  if (successAny.length === 0 || successAny.length > 12) {
-    throw new Error("顺序动作响应必须配置有限的成功字段条件");
-  }
-  return { urlIncludes, methods, statuses, successAny };
-}
-
-function normalizeSequentialRejectionEvidence(raw) {
-  const path = raw?.urlPath;
-  if (typeof path !== 'string' || !/^\/(?!\/)/.test(path) || /[?#\r\n]/.test(path)) throw new Error('Rejection evidence requires an exact request path');
-  const rule = normalizeSequentialResponseEvidence({ ...raw, urlIncludes: path, successAny: raw.rejectedAny });
-  if (!rule.statuses.length || rule.statuses.some(status => status < 400 || status >= 500 || status === 429)
-    || rule.methods.some(method => ['GET', 'HEAD', 'OPTIONS'].includes(method))) throw new Error('Rejection evidence requires an explicit client rejection');
-  return { ...rule, urlPath: path, verificationRequired: raw.verificationRequired === true };
-}
-
-export function getConfiguredSequentialActionRule(target, config = {}) {
-  const raw = config?.sequentialActionRules?.[target?.origin];
-  if (!raw) return null;
-  const allowedOrigins = target?.allowedOrigins ?? [target?.origin];
-  const rawSteps = raw?.steps;
-  if (!Array.isArray(rawSteps) || rawSteps.length === 0 || rawSteps.length > 8) {
-    throw new Error("顺序动作规则必须包含 1 到 8 个步骤");
-  }
-  const steps = rawSteps.map((step, index) => {
-    const url = assertBookmarkNavigation(String(step?.url || ""), allowedOrigins);
-    let entryNavigation;
-    if (step.entryNavigation != null) {
-      const { homePath, linkText, loginText } = step.entryNavigation;
-      const destination = new URL(url);
-      if (rawSteps.length !== 1 || destination.origin !== target.origin || destination.search || destination.hash
-        || typeof homePath !== 'string' || !/^\/(?!\/)[^?#\\]*$/u.test(homePath)
-        || homePath === destination.pathname || new URL(homePath, destination).pathname !== homePath
-        || [linkText, loginText].some(text => typeof text !== 'string' || !normalizeText(text) || text.length > 80)
-        || normalizeText(linkText) === normalizeText(loginText)) {
-        throw new Error('顺序动作入口要求单步骤、同源精确页面及不同的签到与登录控件');
-      }
-      entryNavigation = { homePath, linkText: normalizeText(linkText), loginText: normalizeText(loginText) };
-    }
-    const actionTexts = normalizedSequentialTexts(step?.actionTexts, `顺序动作第 ${index + 1} 步按钮文本`, 10);
-    if (actionTexts.length === 0) throw new Error(`顺序动作第 ${index + 1} 步缺少按钮文本`);
-    const actionTextPattern = step?.actionTextPattern;
-    if (actionTextPattern != null) {
-      if (typeof actionTextPattern !== 'string' || actionTextPattern.length > 200
-        || !actionTextPattern.startsWith('^') || !actionTextPattern.endsWith('$')
-        || /[\r\n]/.test(actionTextPattern) || new RegExp(actionTextPattern, 'u').test('')) {
-        throw new Error('顺序动作按钮表达式必须有边界且不能匹配空文本');
-      }
-    }
-    const actionType = sequentialActionType({ ...step, url, actionTexts });
-    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(actionType)) throw new Error('顺序动作 actionType 必须为稳定匿名标识');
-    const dailyQuotaPattern = step?.dailyQuotaPattern ?? null;
-    const dailyQuotaMinimum = Number(step?.dailyQuotaMinimum ?? 10);
-    if (step?.dailyQuotaZeroIsComplete === true && dailyQuotaPattern === null) {
-      throw new Error("顺序动作配额完成规则需要每日配额表达式");
-    }
-    if (dailyQuotaPattern !== null) {
-      if (typeof dailyQuotaPattern !== "string" || !dailyQuotaPattern || dailyQuotaPattern.length > 200
-        || !Number.isSafeInteger(dailyQuotaMinimum) || dailyQuotaMinimum < 1) {
-        throw new Error("顺序动作每日配额规则无效");
-      }
-      try { new RegExp(dailyQuotaPattern,"g"); } catch { throw new Error("顺序动作每日配额表达式无效"); }
-    }
-    return {
-      url,
-      ...(entryNavigation ? { entryNavigation } : {}),
-      actionType,
-      actionTexts,
-      ...(actionTextPattern != null ? { actionTextPattern } : {}),
-      actionTags: normalizedSequentialTags(step?.actionTags, `顺序动作第 ${index + 1} 步控件标签`),
-      preferInteractive: step?.preferInteractive === true,
-      completedTexts: normalizedSequentialTexts(step?.completedTexts, `顺序动作第 ${index + 1} 步完成文本`),
-      completedControl: normalizeSequentialCompletedControl(step?.completedControl),
-      dailyUnsignedControl: step?.dailyCheckin === true ? normalizeSequentialCompletedControl(step?.dailyUnsignedControl) : null,
-      statusCheck: normalizeSequentialStatusCheck(step?.statusCheck, url),
-      successTexts: normalizedSequentialTexts(step?.successTexts, `顺序动作第 ${index + 1} 步成功文本`),
-      completedIncludes: normalizedSequentialTexts(step?.completedIncludes, `顺序动作第 ${index + 1} 步完成关键词`),
-      successIncludes: normalizedSequentialTexts(step?.successIncludes, `顺序动作第 ${index + 1} 步成功关键词`),
-      responseEvidence: (step?.responseEvidence ?? []).map(normalizeSequentialResponseEvidence),
-      rejectionEvidence: (step?.rejectionEvidence ?? []).map(normalizeSequentialRejectionEvidence),
-      waitMs: Math.max(1000, Math.min(60_000, Number(step?.waitMs) || 10_000)),
-      disabledActionIsComplete: step?.disabledActionIsComplete === true,
-      dailyCheckin: step?.dailyCheckin === true,
-      dailyQuotaPattern,
-      dailyQuotaMinimum,
-      dailyQuotaZeroIsComplete: step?.dailyQuotaZeroIsComplete === true,
-      acceptGenericCheckinState: step?.acceptGenericCheckinState !== false,
-      reloadOnUnconfirmed: step?.reloadOnUnconfirmed === true,
-    };
-  });
-  return { steps };
-}
+export { getConfiguredSequentialActionRule } from './sequential-action-rules.mjs';
 
 function valueAtJsonPath(value, pathValue) {
   return pathValue.split(".").reduce((current, key) => (
@@ -678,6 +540,7 @@ async function snapshotStateOnce(page, exactCheckinUrl) {
     exactCheckinUrl,
     title: await page.title(),
     bodyText: state.bodyText,
+    rateLimitText: state.rateLimitText,
     hasPassword: state.passwordInputs,
     challengeSelectors: unresolvedChallenge,
     resolvedChallengeSelectors: resolvedChallenge && !unresolvedChallenge,
@@ -694,6 +557,7 @@ async function snapshotStateOnce(page, exactCheckinUrl) {
   if (["signed", "already_signed"].includes(classification.status)) {
     const bodyClassification = classifyPageText({
       url: page.url(), bodyText: state.bodyText, hasPassword: state.passwordInputs,
+      rateLimitText: state.rateLimitText,
       exactCheckinUrl,
       challengeSelectors: unresolvedChallenge,
       resolvedChallengeSelectors: resolvedChallenge && !unresolvedChallenge,
@@ -1756,8 +1620,17 @@ function inspectSequentialControl(element) {
 
 // Bind the current DOM element, rather than retaining an index across renders.
 // Trial clicks cannot dispatch an action and must pass before reserving intent.
-export async function clickConfiguredSequentialAction(page, step, allowedOrigins, beforeSubmit, { onProgress } = {}) {
+export async function clickConfiguredSequentialAction(page, step, allowedOrigins, beforeSubmit, { onProgress, expectedAccountFingerprint } = {}) {
   const diagnostic = createSequentialClickDiagnostics(page, onProgress);
+  const rankRule = step.statusCheck?.reader === 'page_personal_rank' && step.statusCheck.useUnsignedControl ? step.statusCheck : null;
+  const selectionFor = candidates => rankRule ? selectPersonalRankActionCandidate(candidates, rankRule)
+    : selectConfiguredSequentialActionCandidate(candidates, step, allowedOrigins);
+  const readRank = async () => {
+    if (page.url() !== rankRule.pageUrl || !expectedAccountFingerprint) throw new Error('Reviewed daily control identity unavailable');
+    const state = await inspectPersonalRankPage(page, rankRule), value = personalRankState(state, new URL(rankRule.pageUrl).origin, rankRule);
+    if (value?.status !== 'not_signed' || value.accountFingerprint !== expectedAccountFingerprint) throw new Error('Reviewed daily control state changed');
+    return state.documentStartedAt;
+  };
   const deadline = Date.now() + Math.min(15_000, Math.max(0, Number(step.waitMs) || 8000));
   let firstObservation = true;
   try {
@@ -1765,14 +1638,15 @@ export async function clickConfiguredSequentialAction(page, step, allowedOrigins
       if (!firstObservation) await sleep(Math.min(250, Math.max(1, deadline - Date.now())));
       firstObservation = false;
       if (typeof page.url === 'function') assertBookmarkNavigation(page.url(), allowedOrigins);
+      const rankDocument = rankRule ? await readRank() : null;
       diagnostic.update('scan_control');
-      const handles = await page.locator('button, a, [role="button"], input[type="button"], input[type="submit"]').elementHandles();
+      const handles = await page.locator(rankRule?.unsignedSelector ?? 'button, a, [role="button"], input[type="button"], input[type="submit"]').elementHandles();
       try {
         if (handles.length > 400) throw new Error("顺序动作页面目标控件过多");
         const candidates = await Promise.all(handles.map(async (handle, index) => ({
           ...await handle.evaluate(inspectSequentialControl).catch(() => ({ visible: false })), index,
         })));
-        const selection = selectConfiguredSequentialActionCandidate(candidates, step, allowedOrigins);
+        const selection = selectionFor(candidates);
         if (!selection.candidate) {
           if (selection.outcome !== 'action_not_found' || Date.now() >= deadline) return { clicked: false, outcome: selection.outcome,
             actionDiagnostics: diagnostic.update('scan_control', 'not_dispatched') };
@@ -1792,17 +1666,18 @@ export async function clickConfiguredSequentialAction(page, step, allowedOrigins
         await handle.click({ trial: true, timeout: 8000 });
         diagnostic.update('recheck_control');
         const current = await handle.evaluate(inspectSequentialControl);
-        if (!selectConfiguredSequentialActionCandidate([current], step, allowedOrigins).candidate
+        if (!selectionFor([current]).candidate
           || current.tagName !== candidate.tagName || current.text !== candidate.text
           || current.href !== candidate.href || current.formAction !== candidate.formAction) {
           return { clicked: false, outcome: "action_changed_before_submit",
             actionDiagnostics: diagnostic.update('recheck_control', 'not_dispatched') };
         }
+        if (rankRule && await readRank() !== rankDocument) throw new Error('Reviewed daily document changed');
         diagnostic.update('reserve_intent');
         await beforeSubmit();
         diagnostic.update('dispatch_click', 'in_progress', { dispatchInvoked: true });
         await handle.click({ timeout: 10000 });
-        return { clicked: true, text: candidate.text,
+        return { clicked: true, text: candidate.text || step.actionTexts[0],
           actionDiagnostics: diagnostic.update('completed', 'click_returned') };
       } finally {
         await Promise.allSettled(handles.map(handle => handle.dispose()));
@@ -1916,7 +1791,14 @@ export async function readConfiguredSequentialStepEvidence(page, step, phase, re
   return { done: false, state,explicitDailyUnsigned,eligibleDailyQuota:quota.eligible };
 }
 
-export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
+export function watchConfiguredSequentialResponses(page, step, expectedOrigin, {
+  responseTimeoutMs = 10_000, stopTimeoutMs = 1000,
+} = {}) {
+  const boundedTimeout = (value, fallback, maximum) => Number.isFinite(value)
+    ? Math.max(1, Math.min(maximum, value)) : fallback;
+  const bodyBudget = boundedTimeout(responseTimeoutMs, 10_000, 30_000);
+  const stopBudget = boundedTimeout(stopTimeoutMs, 1000, 5000);
+  let stopped = false, stopping;
   let confirmed = false;
   let firstSubmissionRequestAt = null, lastSubmissionResponseAt = null;
   let requestObserved = false;
@@ -1924,10 +1806,25 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
   let requestFailed = false;
   const submissions = new Set(), rejected = new Set(), responses = new Set(), verificationRequired = new Set();
   const failedSubmissions = new Set(), awaitingResponse = new Set(), processingSubmissions = new Set();
+  const unconfirmedBodies = new Set(), timedOutBodies = new Set(), cancelBodyReads = new Set();
   const observedWrites = new Set(), observedWriteResponses = new Set();
   const rejectionRules = step.rejectionEvidence ?? [];
   const allRules = [...step.responseEvidence, ...rejectionRules];
   const pending = new Set();
+  const readBody = response => new Promise(resolve => {
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); cancelBodyReads.delete(cancel); resolve(value);
+    };
+    const cancel = () => finish({ kind: 'stopped' });
+    const timer = setTimeout(() => finish({ kind: 'timeout' }), bodyBudget);
+    cancelBodyReads.add(cancel);
+    try {
+      Promise.resolve(response.json()).then(
+        json => finish({ kind: 'ready', json }), () => finish({ kind: 'unreadable' }));
+    } catch { finish({ kind: 'unreadable' }); }
+  });
   const matches = request => {
     try { const url = new URL(request.url()); return url.origin === expectedOrigin && allRules.some(rule =>
       url.pathname.toLowerCase().includes(rule.urlIncludes) && rule.methods.includes(request.method().toUpperCase())); }
@@ -1939,14 +1836,17 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
     catch { return false; }
   };
   const requestHandler = request => {
+    if (stopped) return;
     if (isSameOriginWrite(request)) observedWrites.add(request);
     if (isSubmission(request)) { requestObserved = true; submissions.add(request); awaitingResponse.add(request);
       firstSubmissionRequestAt ??= new Date().toISOString(); }
   };
   const failureHandler = request => {
+    if (stopped) return;
     if (isSubmission(request)) { requestFailed = true; failedSubmissions.add(request); awaitingResponse.delete(request); }
   };
   const handler = (response) => {
+    if (stopped) return;
     let request;
     try { request = response.request(); } catch { return; }
     if (isSameOriginWrite(request)) observedWriteResponses.add(request);
@@ -1955,7 +1855,15 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
       const url = response.url();
       if (isSubmission(request)) { responseStatus = response.status(); responses.add(request); awaitingResponse.delete(request);
         lastSubmissionResponseAt = new Date().toISOString(); }
-      const json = await response.json().catch(() => null);
+      const body = await readBody(response);
+      if (body.kind !== 'ready') {
+        if (isSubmission(request)) {
+          unconfirmedBodies.add(request);
+          if (body.kind === 'timeout') timedOutBodies.add(request);
+        }
+        return;
+      }
+      const json = body.json;
       if (isSubmission(request)) for (const rule of rejectionRules) {
         if (new URL(url).pathname === rule.urlPath
           && configuredSequentialResponseProvesSuccess({ url, method: request.method(), status: response.status(), json }, rule, expectedOrigin)) {
@@ -1980,13 +1888,16 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
   return {
     confirmed: () => confirmed,
     requestObserved: () => requestObserved,
-    allSubmissionsRejected: () => submissions.size > 0 && !requestFailed && [...submissions].every(request => rejected.has(request)),
+    allSubmissionsRejected: () => submissions.size > 0 && !requestFailed && !unconfirmedBodies.size
+      && [...submissions].every(request => rejected.has(request)),
     diagnostics: () => ({ submissionRequestObserved: requestObserved,
       sameOriginWriteRequestCount: observedWrites.size, sameOriginWriteResponseCount: observedWriteResponses.size,
       submissionEvidenceConfigured: allRules.length > 0,
       submissionRequestCount: submissions.size, submissionResponseCount: responses.size,
-      submissionRejectedCount: rejected.size, submissionPendingResponseCount: awaitingResponse.size + processingSubmissions.size,
+      submissionRejectedCount: rejected.size,
+      submissionPendingResponseCount: awaitingResponse.size + processingSubmissions.size + unconfirmedBodies.size,
       submissionAwaitingResponseCount: awaitingResponse.size, submissionResponseProcessingCount: processingSubmissions.size,
+      submissionBodyUnconfirmedCount: unconfirmedBodies.size, submissionBodyTimeoutCount: timedOutBodies.size,
       submissionFailedRequestCount: failedSubmissions.size,
       submissionVerificationRequiredCount: verificationRequired.size,
       submissionResponseConfirmed: confirmed,
@@ -1994,12 +1905,19 @@ export function watchConfiguredSequentialResponses(page, step, expectedOrigin) {
       ...(firstSubmissionRequestAt ? { firstSubmissionRequestAt } : {}),
       ...(lastSubmissionResponseAt ? { lastSubmissionResponseAt } : {}),
       ...(requestFailed ? { submissionRequestFailed: true } : {}) }),
-    async stop() {
+    stop() {
+      if (stopping) return stopping;
+      stopped = true;
       page.off("response", handler);
       page.off("request", requestHandler);
       page.off("requestfailed", failureHandler);
-      await Promise.allSettled([...pending]);
-      return confirmed;
+      stopping = (async () => {
+        const timer = setTimeout(() => { for (const cancel of [...cancelBodyReads]) cancel(); }, stopBudget);
+        try { await Promise.allSettled([...pending]); }
+        finally { clearTimeout(timer); }
+        return confirmed;
+      })();
+      return stopping;
     },
   };
 }
@@ -2011,7 +1929,7 @@ async function waitForConfiguredSequentialStep(page, target, config, step, watch
   do {
     assertBookmarkNavigation(page.url(), allowedOrigins);
     const evidence = await readConfiguredSequentialStepEvidence(page, step, "after", watcher.confirmed());
-    if (evidence.done && step.statusCheck?.reader !== 'page_daily_date') return evidence;
+    if (evidence.done && !step.statusCheck?.reader) return evidence;
     if (step.statusCheck && Date.now() >= nextStatusRead) {
       const status = await readSequentialStatus(page.request, step.statusCheck, { page, target: { ...target, actionType: step.actionType }, config });
       if (status.status === 'already_signed') return { ...status, done: true, status: 'signed',
@@ -2019,7 +1937,7 @@ async function waitForConfiguredSequentialStep(page, target, config, step, watch
       // A slow/unavailable endpoint must not hide completion that appeared
       // while the passive request was pending.
       const afterStatus = await readConfiguredSequentialStepEvidence(page, step, 'after', watcher.confirmed());
-      if (afterStatus.done && step.statusCheck.reader !== 'page_daily_date') return afterStatus;
+      if (afterStatus.done && !step.statusCheck.reader) return afterStatus;
       nextStatusRead = Date.now() + 1500;
     }
     if (["login_required", "interactive_challenge", "managed_challenge", "managed_challenge_timeout", "deferred", "needs_attention"].includes(evidence.state?.status)) {
@@ -2034,13 +1952,14 @@ async function waitForConfiguredSequentialStep(page, target, config, step, watch
     await sleep(Math.max(500, Number(config.actionWaitMs) || 0));
     assertBookmarkNavigation(page.url(), allowedOrigins);
     const reloaded = await readConfiguredSequentialStepEvidence(page, step, "after", watcher.confirmed());
-    if (reloaded.done && step.statusCheck?.reader !== 'page_daily_date') return reloaded;
+    if (reloaded.done && !step.statusCheck?.reader) return reloaded;
   }
   return { done: false };
 }
 
-async function verifySequentialPageFallback(page, step, allowedOrigins) {
-  if (step.statusCheck?.pageFallback !== true || !step.dailyCheckin || !step.completedControl) return false;
+export async function verifySequentialPageFallback(page, step, allowedOrigins, { accountFingerprint } = {}) {
+  if (step.statusCheck?.pageFallback !== true || !step.dailyCheckin
+    || !step.completedControl && step.statusCheck.reader !== 'page_daily_rewards') return false;
   let previous = null;
   for (let observation = 0; observation < 2; observation++) {
     if (page.url() !== step.url || (await snapshotState(page)).status !== 'ready') return false;
@@ -2054,7 +1973,9 @@ async function verifySequentialPageFallback(page, step, allowedOrigins) {
         password: [...document.querySelectorAll('input[type=password]')].some(visible),
         busy: [...document.querySelectorAll('[aria-busy=true],.ant-spin-spinning')].some(visible) };
     });
-    if (!session.loaded || !session.authenticated || session.password || session.busy) return false;
+    const accountConfirmed = step.statusCheck.reader === 'page_daily_rewards'
+      && /^[a-f0-9]{64}$/.test(accountFingerprint ?? '');
+    if (!session.loaded || !(session.authenticated || accountConfirmed) || session.password || session.busy) return false;
     const handles = await page.locator('button,a,[role="button"],input[type="button"],input[type="submit"]').elementHandles();
     let selected;
     try {
@@ -2114,7 +2035,7 @@ async function openConfiguredSequentialEntry(page, step, config) {
   return sequentialEntryUnconfirmed();
 }
 
-export async function tryConfiguredSequentialActions(page, target, config) {
+export async function tryConfiguredSequentialActions(page, target, config, { requireAuthoritativeStatus = false } = {}) {
   const rule = getConfiguredSequentialActionRule(target, config);
   if (!rule) return null;
   const allowedOrigins = target.allowedOrigins ?? [target.origin];
@@ -2161,23 +2082,26 @@ export async function tryConfiguredSequentialActions(page, target, config) {
 
     let before = await readConfiguredSequentialStepEvidence(page, step, "before");
     let pageFallbackUsed = false;
-    if (!step.entryNavigation && !config.checkinReadOnly && ["interactive_challenge", "managed_challenge"].includes(before.state?.status)) {
-      const activeOrigin = new URL(page.url()).origin;
-      const challengeState = await runConfiguredChallengePhase(page, target, activeOrigin, config, "before");
-      if (challengeState && ["login_required", "interactive_challenge", "managed_challenge_timeout", "deferred", "needs_attention"].includes(challengeState.status)) {
-        return partial(challengeState, step);
-      }
-      before = await readConfiguredSequentialStepEvidence(page, step, "before");
-    }
-    if (step.statusCheck && (!before.done || step.statusCheck.reader === 'page_daily_date')) {
+    // Read authoritative daily state before touching a challenge. A widget can
+    // remain visible even when the current day's reward is already recorded.
+    if (step.statusCheck && (!before.done || step.statusCheck.reader)) {
       const status = await readSequentialStatus(page.request, step.statusCheck, { page, target: stepIdentity, config });
       statusDiagnostics = status.statusDiagnostics;
       accountFingerprint = status.accountFingerprint;
+      if (step.statusCheck.reader === 'page_daily_rewards' && status.statusDiagnostics?.outcome === 'daily_reward_absent'
+        && !config.checkinReadOnly && !before.done && ['interactive_challenge', 'managed_challenge'].includes(before.state?.status)) {
+        const challenge = await runConfiguredChallengePhase(page, target, new URL(page.url()).origin, config, 'before');
+        if (challenge && ['login_required', 'interactive_challenge', 'managed_challenge_timeout', 'deferred', 'needs_attention'].includes(challenge.status)) {
+          return partial(reconcileSubmissionResult(challenge, pending, stepIdentity, config), step);
+        }
+        before = await readConfiguredSequentialStepEvidence(page, step, 'before');
+      }
       if (status.status === 'already_signed') before = { ...status, done: true, status: 'already_signed',
         evidenceSource: 'status_endpoint', reason: '步骤只读接口确认今日已签到' };
       else if (status.status === 'not_signed') before = { ...before, done: false, explicitDailyUnsigned: true };
-      else if (status.status !== 'login_required' && !before.done
-        && await verifySequentialPageFallback(page, step, allowedOrigins)) {
+      else if (!requireAuthoritativeStatus && status.status !== 'login_required' && !before.done
+        && (step.statusCheck.reader !== 'page_daily_rewards' || status.accountFingerprint)
+        && await verifySequentialPageFallback(page, step, allowedOrigins, { accountFingerprint })) {
         // A reviewed visible action may be attempted with no pending intent.
         // It does not manufacture negative daily evidence or release isolation.
         pageFallbackUsed = true;
@@ -2197,6 +2121,14 @@ export async function tryConfiguredSequentialActions(page, target, config) {
       actionResults.push(reconciled);
       completedActions.push(step.actionTexts[0]);
       continue;
+    }
+    if (!step.entryNavigation && !config.checkinReadOnly && ["interactive_challenge", "managed_challenge"].includes(before.state?.status)) {
+      const activeOrigin = new URL(page.url()).origin;
+      const challengeState = await runConfiguredChallengePhase(page, target, activeOrigin, config, "before");
+      if (challengeState && ["login_required", "interactive_challenge", "managed_challenge_timeout", "deferred", "needs_attention"].includes(challengeState.status)) {
+        return partial(challengeState, step);
+      }
+      before = await readConfiguredSequentialStepEvidence(page, step, "before");
     }
     if (pending.length) {
       const {current}=partitionSubmissions(pending,stepIdentity,config);
@@ -2228,8 +2160,13 @@ export async function tryConfiguredSequentialActions(page, target, config) {
     try {
       const clicked = await clickConfiguredSequentialAction(page, step, allowedOrigins, async () => {
         if (step.entryNavigation && page.url() !== step.url) throw new Error('提交前已离开精确签到页');
-        if (pageFallbackUsed && !await verifySequentialPageFallback(page, step, allowedOrigins)) {
+        if (pageFallbackUsed && !await verifySequentialPageFallback(page, step, allowedOrigins, { accountFingerprint })) {
           throw new Error('页面后备证据已变化，取消动作');
+        }
+        if (pageFallbackUsed && step.statusCheck.reader === 'page_daily_rewards') {
+          const fresh = await readSequentialStatus(page.request, step.statusCheck, { page, target: stepIdentity, config });
+          if (fresh.status === 'already_signed' || fresh.status === 'login_required'
+            || fresh.accountFingerprint !== accountFingerprint) throw new Error('当前账号或今日奖励状态已变化，取消动作');
         }
         if (continuationNeeded) {
           const fresh = await readConfiguredSequentialStepEvidence(page, step, "before");
@@ -2247,19 +2184,19 @@ export async function tryConfiguredSequentialActions(page, target, config) {
             throw new Error("当前周期动作状态已变化，取消提交");
           }
           await stepScope.beginNewCycleAfterVerifiedReadiness(dailyReadinessEvidence(stepIdentity,config,{
-            ...(endpoint?.status === 'not_signed' ? { source: 'status_endpoint' } : {}),
+            ...(endpoint?.status === 'not_signed' ? { source: endpoint.evidence?.source ?? 'status_endpoint' } : {}),
             outcome:step.dailyCheckin ? "daily_checkin_not_signed" : "daily_quota_available",observedOrigin:new URL(page.url()).origin}));
         }
         attachSubmissionScope(page,stepScope??config[SUBMISSION_SCOPE]);
         await beforePageSubmission(page, accountFingerprint ? { accountFingerprint } : undefined);
         submissionStarted = true;
-      }, { onProgress: value => { actionDiagnostics = value; } });
+      }, { onProgress: value => { actionDiagnostics = value; }, expectedAccountFingerprint: accountFingerprint });
       actionDiagnostics = clicked.actionDiagnostics ?? actionDiagnostics;
       if (!clicked.clicked && !clicked.completion) return partial({status:"needs_attention", submissionAttempted:false,
         ...diagnostics(), failureCode:clicked.outcome,reason:clicked.outcome === "action_not_unique" ? "顺序动作页面出现多个同名目标控件" : "顺序动作控件未达到稳定可点击状态"}, step);
       actionText = clicked.text ?? actionText;
       anyActionClicked ||= clicked.clicked;
-      let confirmation = step.statusCheck?.reader === 'page_daily_date'
+      let confirmation = step.statusCheck?.reader
         ? await waitForConfiguredSequentialStep(page, target, config, step, watcher)
         : clicked.completion ?? await waitForConfiguredSequentialStep(page, target, config, step, watcher);
       if (!step.entryNavigation && ["interactive_challenge", "managed_challenge"].includes(confirmation.terminal?.status)) {
@@ -2874,11 +2811,33 @@ async function processCandidateInternal(page, target, candidateUrl, config, qaRu
     const state = await snapshotState(page);
     // WAF pages often use 403/503. Preserve their challenge/login path.
     if (!['interactive_challenge','managed_challenge','login_required'].includes(state.status)) {
+      const rule = documentStatus === 403 ? getConfiguredSequentialActionRule(target, config) : null;
+      const step = rule?.steps?.length === 1 ? rule.steps[0] : null;
+      const identity = step ? { ...target, actionType: step.actionType } : target;
+      const recovery = await recheckReviewedForbiddenPage(documentStatus, page, target, config, {
+        step, readStatus: () => readSequentialStatus(page.request, step.statusCheck, { page, target: identity, config }),
+        pending: async () => config.submissionJournalPath
+          ? await createSubmissionScope(config.submissionJournalPath, identity, config).allPending() : [],
+        continueActions: options => tryConfiguredSequentialActions(page, target, config, options),
+      });
+      if (recovery?.status === 'already_signed') {
+        const stepScope = config.submissionJournalPath ? createSubmissionScope(config.submissionJournalPath, identity, config) : null;
+        await stepScope?.observe(recovery);
+        const reconciled = reconcileSubmissionResult(recovery, await stepScope?.allPending() ?? [], identity, config);
+        return { ...reconciled, url: safeLogUrl(page.url()), requiredActionTypes: [step.actionType], submissionTrackedPerAction: true,
+          actionResults: [{ ...reconciled, origin: target.origin, actionType: step.actionType }] };
+      }
+      if (recovery) return { ...recovery, url: safeLogUrl(page.url()) };
       const httpFailure = classifyDocumentHttpStatus(documentStatus);
       if (httpFailure) return { ...withRetrySchedule(httpFailure, config), url: safeLogUrl(page.url()) };
     }
   }
   if (!config.checkinObservationOnly && config.sequentialActionRules?.[target.origin]?.steps?.[0]?.entryNavigation) {
+    const sequential = await tryConfiguredSequentialActions(page, target, config);
+    return { ...sequential, url: safeLogUrl(page.url()) };
+  }
+  if (!config.checkinObservationOnly && config.sequentialActionRules?.[target.origin]?.steps?.[0]?.statusCheck?.reader
+    && !config.checkinReadOnly) {
     const sequential = await tryConfiguredSequentialActions(page, target, config);
     return { ...sequential, url: safeLogUrl(page.url()) };
   }

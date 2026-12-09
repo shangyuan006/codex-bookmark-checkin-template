@@ -1,3 +1,5 @@
+import { registerPassiveTarget } from './passive-target-registry.mjs';
+
 export function configuredSessionChallengeRecovery(origin, raw) {
   if (raw === undefined) return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)
@@ -53,9 +55,10 @@ export async function recoverSessionChallenge(page, rule) {
     return true;
   }, rule.url).catch(() => false);
   if (!reserved) return false;
-  let probe;
+  let probe, unregisterPassive;
   try {
     probe = await createBackgroundPage(page);
+    unregisterPassive = await registerPassiveTarget(page.context(), page, probe, new URL(rule.url).origin);
     // Only this reviewed GET is allowed, including its normal reload. A
     // redirect or a script cannot turn the probe into a check-in submission.
     await probe.route('**/*', route => {
@@ -72,5 +75,5 @@ export async function recoverSessionChallenge(page, rule) {
     }, rule.url, { timeout: remaining() });
     return page.url() === retainedUrl && probe.url() === rule.url;
   } catch { return false; }
-  finally { if (probe) await probe.close().catch(() => {}); }
+  finally { if (probe) await probe.close().catch(() => {}); await unregisterPassive?.(); }
 }

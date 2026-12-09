@@ -40,7 +40,8 @@
     "scripts/Set-ProtectedSiteCredential.ps1",
     "scripts/Set-PrivateRuntimePermissions.ps1",
     "scripts/Test-AgentRouterLinuxDoTurnstile.ps1",
-    "scripts/generate-checkin-contract.mjs"
+    "scripts/generate-checkin-contract.mjs",
+    "scripts/run-browser-fixtures.mjs"
   ],
   "historical": []
 }

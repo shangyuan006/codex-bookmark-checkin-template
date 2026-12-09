@@ -125,20 +125,35 @@ $notificationQuarantinePath = Join-Path $root 'data\notification-outbox\quaranti
 $notificationQuarantinedCount = @(Get-ChildItem -LiteralPath $notificationQuarantinePath -Filter '*.invalid.json' -File -ErrorAction SilentlyContinue).Count
 $taskName = if ($config.schedulerTaskName) { [string]$config.schedulerTaskName } else { 'CodexBookmarkDailyCheckin' }
 $runKeyName = if ($config.schedulerRunKeyName) { [string]$config.schedulerRunKeyName } else { 'CodexBookmarkDailyCheckin' }
-$scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+$scheduledTaskQueryAvailable = $true
+$scheduledTask = try {
+    Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { $scheduledTaskQueryAvailable = $false }
+    $null
+}
 $scheduledTaskEnabled = $scheduledTask -and [string]$scheduledTask.State -ne 'Disabled'
+$runKeyQueryAvailable = $true
 $runValue = try {
     $runProperties = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction Stop
     [string]$runProperties.$runKeyName
-} catch { $null }
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'PathNotFound*' -and $_.FullyQualifiedErrorId -notlike 'ItemNotFound*') {
+        $runKeyQueryAvailable = $false
+    }
+    $null
+}
 $schedulerScript = Join-Path $PSScriptRoot 'Start-UserScheduler.ps1'
 $watchdogScript = Join-Path $PSScriptRoot 'Ensure-UserScheduler.ps1'
-$schedulerCount = @(Get-CimInstance Win32_Process | Where-Object {
+$processQueryAvailable = $true
+$processInventory = try { @(Get-CimInstance Win32_Process -ErrorAction Stop) }
+    catch { $processQueryAvailable = $false; @() }
+$schedulerCount = if ($processQueryAvailable) { @($processInventory | Where-Object {
     $_.Name -in @('pwsh.exe', 'powershell.exe') -and $_.CommandLine -like "*-File*$schedulerScript*"
-}).Count
-$watchdogCount = @(Get-CimInstance Win32_Process | Where-Object {
+}).Count } else { $null }
+$watchdogCount = if ($processQueryAvailable) { @($processInventory | Where-Object {
     $_.Name -in @('pwsh.exe', 'powershell.exe') -and $_.CommandLine -like "*-File*$watchdogScript*"
-}).Count
+}).Count } else { $null }
 $latest = if (Test-Path -LiteralPath $latestPath) { Get-Content -Raw -Encoding UTF8 -LiteralPath $latestPath | ConvertFrom-Json } else { $null }
 $schedulerStatePath = Join-Path $root 'data\scheduler-state.json'
 $schedulerState = if (Test-Path -LiteralPath $schedulerStatePath) { try { Get-Content -Raw -Encoding UTF8 -LiteralPath $schedulerStatePath | ConvertFrom-Json } catch { $null } } else { $null }
@@ -394,7 +409,8 @@ $actualTriggerMinutes = @(
         } | Sort-Object -Unique)
     }
 )
-$scheduledTaskTriggerFrequencyValid = $scheduledTaskEnabled `
+# A paused task can still have a valid trigger configuration.
+$scheduledTaskTriggerFrequencyValid = [bool]$scheduledTask `
     -and $expectedTriggerMinutes.Count -gt 0 `
     -and $expectedTriggerMinutes.Count -eq $actualTriggerMinutes.Count `
     -and @(Compare-Object -ReferenceObject $expectedTriggerMinutes -DifferenceObject $actualTriggerMinutes).Count -eq 0
@@ -411,6 +427,10 @@ $scheduledTaskReady = $scheduledTaskEnabled -and $scheduledTaskActionValid -and 
 $userSchedulerReady = [bool]$runValue -and $schedulerCount -eq 1 -and $watchdogCount -eq 1 -and [bool]$heartbeatFresh
 $useUserScheduler = [bool]$runValue -and -not $scheduledTaskReady
 $effectiveSchedulerReady = if ($useUserScheduler) { $userSchedulerReady } else { $scheduledTaskReady }
+$schedulerExpectedState = if ($config.schedulerExpectedState -ceq 'paused') { 'paused' } else { 'active' }
+$schedulerPauseConfirmed = $schedulerExpectedState -eq 'paused' -and $scheduledTaskQueryAvailable `
+    -and $processQueryAvailable -and $runKeyQueryAvailable -and -not $scheduledTaskEnabled -and -not $runValue `
+    -and $schedulerCount -eq 0 -and $watchdogCount -eq 0
 $notificationMode = [string]$config.notification.mode
 $notificationReady = $notificationMode -in @('', 'none') -or (
     $notificationMode -eq 'command' -and
@@ -479,11 +499,27 @@ $checks = [ordered]@{
     automationProfilesUnique = $duplicateProfileGroups.Count -eq 0
     notificationReady = [bool]$notificationReady
     notificationOutboxClean = $notificationQuarantinedCount -eq 0
-    schedulerReady = [bool]$effectiveSchedulerReady
-    schedulerUnique = if ($useUserScheduler) { $schedulerCount -eq 1 -and $watchdogCount -eq 1 } elseif ($scheduledTaskReady) { $true } else { $false }
-    schedulerTaskActionValid = if ($useUserScheduler) { $true } else { [bool]$scheduledTaskActionValid }
-    schedulerTaskTriggerFrequencyValid = if ($useUserScheduler) { $true } else { [bool]$scheduledTaskTriggerFrequencyValid }
-    schedulerHeartbeatFresh = if ($useUserScheduler) { [bool]$heartbeatFresh } elseif ($scheduledTaskReady) { $true } else { $false }
+    schedulerTaskQueryAvailable = if ($scheduledTaskQueryAvailable) { $true } else { $null }
+    schedulerProcessQueryAvailable = if ($processQueryAvailable) { $true } else { $null }
+    schedulerRunKeyQueryAvailable = if ($runKeyQueryAvailable) { $true } else { $null }
+    schedulerReady = if (-not $scheduledTaskQueryAvailable -or -not $processQueryAvailable -or -not $runKeyQueryAvailable) { $null }
+        elseif ($schedulerExpectedState -eq 'paused') { [bool]$schedulerPauseConfirmed } else { [bool]$effectiveSchedulerReady }
+    schedulerUnique = if (-not $processQueryAvailable -or -not $scheduledTaskQueryAvailable -or -not $runKeyQueryAvailable) { $null }
+        elseif ($schedulerExpectedState -eq 'paused') { [bool]$schedulerPauseConfirmed }
+        elseif ($useUserScheduler) { $schedulerCount -eq 1 -and $watchdogCount -eq 1 } elseif ($scheduledTaskReady) { $true } else { $false }
+    schedulerTaskActionValid = if (-not $scheduledTaskQueryAvailable) { $null }
+        elseif ($useUserScheduler) { $true }
+        elseif ($scheduledTask) { [bool]$scheduledTaskActionValid }
+        elseif (-not $runKeyQueryAvailable -or -not $processQueryAvailable) { $null }
+        elseif ($useUserScheduler -or $schedulerPauseConfirmed) { $true } else { $false }
+    schedulerTaskTriggerFrequencyValid = if (-not $scheduledTaskQueryAvailable) { $null }
+        elseif ($useUserScheduler) { $true }
+        elseif ($scheduledTask) { [bool]$scheduledTaskTriggerFrequencyValid }
+        elseif (-not $runKeyQueryAvailable -or -not $processQueryAvailable) { $null }
+        elseif ($useUserScheduler -or $schedulerPauseConfirmed) { $true } else { $false }
+    schedulerHeartbeatFresh = if (-not $processQueryAvailable -or -not $scheduledTaskQueryAvailable -or -not $runKeyQueryAvailable) { $null }
+        elseif ($schedulerExpectedState -eq 'paused') { [bool]$schedulerPauseConfirmed }
+        elseif ($useUserScheduler) { [bool]$heartbeatFresh } elseif ($scheduledTaskReady) { $true } else { $false }
     latestResultPresent = [bool]$latest
     latestRunToday = [bool]$latestRunToday
     latestResultComplete = [bool]$latestResultComplete
@@ -495,14 +531,21 @@ $checks = [ordered]@{
     latestResultConfirmed = [bool]$latestResultComplete -and [bool]$latestMatchesCurrentPlan -and $null -ne $problemCount -and $problemCount -eq 0 -and $latestAccountProblemCount -eq 0
     siteStatePresent = Test-Path -LiteralPath $statePath
 }
-$failedChecks = @($checks.GetEnumerator() | Where-Object { -not [bool]$_.Value } | ForEach-Object { [string]$_.Key })
-$healthy = $failedChecks.Count -eq 0
+$failedChecks = @($checks.GetEnumerator() | Where-Object { $null -ne $_.Value -and -not [bool]$_.Value } | ForEach-Object { [string]$_.Key })
+$unavailableChecks = @($checks.GetEnumerator() | Where-Object { $null -eq $_.Value } | ForEach-Object { [string]$_.Key })
+$healthy = $failedChecks.Count -eq 0 -and $unavailableChecks.Count -eq 0
 [ordered]@{
     schemaVersion = 1
     healthy = $healthy
-    reason = if ($healthy) { 'ok' } else { 'checks_failed' }
+    reason = if ($failedChecks.Count -gt 0) { 'checks_failed' } elseif ($unavailableChecks.Count -gt 0) { 'checks_unavailable' } else { 'ok' }
     checkedAt = (Get-Date).ToString('o')
     failedChecks = $failedChecks
+    unavailableChecks = $unavailableChecks
+    warnings = @(
+        if (-not $scheduledTaskQueryAvailable) { 'scheduled_task_query_unavailable' }
+        if (-not $processQueryAvailable) { 'process_query_unavailable' }
+        if (-not $runKeyQueryAvailable) { 'scheduler_run_key_query_unavailable' }
+    )
     privateRuntimePermissions = $privatePermissions
     configValidation = $configValidation
     ocrModel = $ocrModel
@@ -516,7 +559,11 @@ $healthy = $failedChecks.Count -eq 0
     schedulerTaskTriggerFrequencyValid = [bool]$scheduledTaskTriggerFrequencyValid
     nativeWafProfileCount = $nativeWafProfiles.Count
     scheduledTaskEnabled = [bool]$scheduledTaskEnabled
-    schedulerStatus = if ($scheduledTaskEnabled -or $userSchedulerReady) { 'active' } elseif ($scheduledTask -or $runValue) { 'paused' } else { 'not_installed' }
+    schedulerExpectedState = $schedulerExpectedState
+    schedulerPauseConfirmed = [bool]$schedulerPauseConfirmed
+    schedulerStatus = if (-not $scheduledTaskQueryAvailable -or -not $processQueryAvailable -or -not $runKeyQueryAvailable) { 'unknown' }
+        elseif ($scheduledTaskEnabled -or $schedulerCount -gt 0 -or $watchdogCount -gt 0) { 'active' }
+        elseif ($scheduledTask -or $runValue -or $schedulerExpectedState -eq 'paused') { 'paused' } else { 'not_installed' }
     schedulerProcessCount = $schedulerCount
     watchdogProcessCount = $watchdogCount
     latestRunId = if ($latest) { [string]$latest.runId } else { $null }
@@ -549,5 +596,6 @@ $healthy = $failedChecks.Count -eq 0
     latestRunCodeStatus = if ($latest.runtimeCode.status -ne 'recorded' -or -not $latest.runtimeCode.codeFingerprint) { 'not_recorded' } elseif (-not $runtimeIntegrityReadable) { 'unknown' } elseif ($latest.runtimeCode.codeFingerprint -eq $runtimeIntegrity.codeFingerprint) { 'matching' } else { 'different' }
     checks = $checks
 } | ConvertTo-Json -Depth 6
-if (-not $healthy) { exit 2 }
+if ($failedChecks.Count -gt 0) { exit 2 }
+if ($unavailableChecks.Count -gt 0) { exit 3 }
 exit 0

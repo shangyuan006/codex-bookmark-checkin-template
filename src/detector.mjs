@@ -34,6 +34,7 @@ export function classifyPageText({
   url = "",
   title = "",
   bodyText = "",
+  rateLimitText = "",
   hasPassword = false,
   challengeSelectors = false,
   resolvedChallengeSelectors = false,
@@ -91,8 +92,18 @@ export function classifyPageText({
   if (/(?:使用|用)\s*linux\s*do\s*(?:账号|帳號)?\s*(?:登录|登入)|use\s+linux\s*do\s+to\s+(?:log|sign)\s*in/i.test(text)) {
     return { status: "login_required", reason: "页面要求通过 Linux DO 登录" };
   }
-  if (/(操作过于频繁|操作過於頻繁|请求过于频繁|請求過於頻繁|too many requests|rate limit|try again later|请稍后再试|請稍後再試)/i.test(text)) {
+  if (/(操作过于频繁|操作過於頻繁|请求过于频繁|請求過於頻繁|too many requests|rate limit(?:ed| exceeded| reached)|try again later|请稍后再试|請稍後再試)/i.test(text)
+    || /\brate limit\b/i.test(rateLimitText)) {
     return { status: "deferred", retryCause: "rate_limit", reason: "站点触发频率限制，请稍后重试" };
+  }
+
+  // A failed loader can remove the iframe altogether. Its exact current UI
+  // message is a blocker, not evidence that verification passed.
+  if (/Human verification failed to load\s*[—–-]\s*ad-blockers or privacy extensions can block it\./i.test(text)
+    || /Human verification couldn't start\s*[—–-]\s*check your connection and try again\./i.test(text)
+    || /Human verification timed out\./i.test(text)) {
+    return { status: 'interactive_challenge', failureCode: 'verification_load_failed',
+      reason: '真人验证组件加载失败或超时，尚未通过验证' };
   }
 
   // Visible Turnstile/recaptcha widgets and an explicit checkbox prompt need

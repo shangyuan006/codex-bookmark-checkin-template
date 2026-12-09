@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { registerPassiveTarget } from './passive-target-registry.mjs';
 import { bindSuccessEvidence, dailyReadinessEvidence, successEvidence } from './checkin-evidence.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -102,7 +103,7 @@ export async function readPiggoCalendarState(context, target, config = {}, {
   const began = performance.now();
   const remainingMs = () => Math.max(1, Math.ceil(budgetMs - (performance.now() - began)));
   const started = now(), today = piggoBusinessDate(started), url = target.origin + '/calendar';
-  let page, cdp, timer, stopped = false, invalid = false, account = null, status = null, lock = false, login = false;
+  let page, cdp, timer, unregisterPassive, stopped = false, invalid = false, account = null, status = null, lock = false, login = false;
   let failure = null, accountResponseObserved = false, calendarResponseObserved = false;
   const tasks = new Set();
   let resolveReady;
@@ -156,6 +157,7 @@ export async function readPiggoCalendarState(context, target, config = {}, {
   try {
     timer = setTimeout(resolveReady, budgetMs);
     page = await createPassiveCalendarPage(context, retainedPage);
+    unregisterPassive = await registerPassiveTarget(context, retainedPage, page, target.origin);
     cdp = await context.newCDPSession(page);
     await cdp.send('Network.enable');
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
@@ -197,5 +199,6 @@ export async function readPiggoCalendarState(context, target, config = {}, {
     stopped = true; clearTimeout(timer); page?.off('response', observe);
     await cdp?.detach().catch(() => {});
     await page?.close().catch(() => {});
+    await unregisterPassive?.();
   }
 }

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readBookmarkPlan } from "./bookmarks.mjs";
 import { getConfiguredPreCheckinNavigationRule } from "./pre-checkin-navigation.mjs";
+import { manualPresenceWorker, manualTargetScopeFingerprint } from './manual-target-presence.mjs';
 
 function isWithin(parent, candidate) {
   const relative = path.relative(path.resolve(parent), path.resolve(candidate));
@@ -158,7 +159,8 @@ export async function buildManualPrecheckinExtension({
   const plan = await readBookmarkPlan(config.bookmarksPath, config);
   const targetByOrigin = new Map(plan.targets.map((target) => [target.origin, target]));
   const rules = {};
-  for (const item of normalizeHandoffItems(input)) {
+  const items = normalizeHandoffItems(input);
+  for (const item of items) {
     const target = targetByOrigin.get(item.origin);
     if (!target) throw new Error("manual pre-check-in target is not in the bookmark plan");
     if (!target.candidates.some((candidate) => new URL(candidate).href === item.url)) {
@@ -171,18 +173,23 @@ export async function buildManualPrecheckinExtension({
 
   await removeOwnedDirectory(rootDirectory, outputDirectory);
   const origins = Object.keys(rules).sort();
-  if (origins.length === 0) return { enabled: false, ruleCount: 0 };
+  const presence = input.presence;
+  if (presence && (!/^[a-f0-9]{32}$/.test(presence.identity ?? '') || !Number.isInteger(presence.port)
+    || presence.port < 1024 || presence.port > 65535)) throw new Error('Invalid presence scope');
+  if (origins.length === 0 && !presence) return { enabled: false, ruleCount: 0 };
 
   await fs.mkdir(outputDirectory, { recursive: true });
   const manifest = {
     manifest_version: 3,
     name: "Check-in manual pre-navigation",
     version: "1.0.0",
-    content_scripts: [{
+    ...(origins.length ? { content_scripts: [{
       matches: origins.map((origin) => `${origin}/*`),
       js: ["navigate.js"],
       run_at: "document_idle",
-    }],
+    }] } : {}),
+    ...(presence ? { permissions: ['tabs'], host_permissions: [`http://127.0.0.1:${presence.port}/*`],
+      background: { service_worker: 'presence.js' } } : {}),
   };
   try {
     await Promise.all([
@@ -194,6 +201,8 @@ export async function buildManualPrecheckinExtension({
         encoding: "utf8",
         mode: 0o600,
       }),
+      ...(presence ? [fs.writeFile(path.join(outputDirectory, 'presence.js'),
+        `(${manualPresenceWorker.toString()})(${JSON.stringify(items.map(item => new URL(item.url).origin))},${JSON.stringify(`http://127.0.0.1:${presence.port}/presence`)},${JSON.stringify(presence.identity)},${JSON.stringify(manualTargetScopeFingerprint(items))});\n`, { mode: 0o600 })] : []),
     ]);
   } catch (error) {
     await removeOwnedDirectory(rootDirectory, outputDirectory).catch(() => {});
