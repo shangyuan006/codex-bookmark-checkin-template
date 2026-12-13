@@ -7,12 +7,13 @@ import { acquireRunLock, releaseRunLock } from './run-lock.mjs';
 import { atomicWriteJson } from './security.mjs';
 import { classifyPageText } from './detector.mjs';
 import { hasCloudflareDomFrame } from './challenge-frame-state.mjs';
+import { ALIYUN_WIDGET_SELECTOR } from './verification-providers.mjs';
 
 async function missingChallengeForm(page, target, rule) {
   const url = new URL(page.url());
   if (url.origin !== target.origin || url.pathname !== rule.expectedPath || url.search || url.hash
     || url.username || url.password || page.frames().length !== 1) return false;
-  const snapshot = await page.evaluate(({ form: rule, expectedPath }) => {
+  const snapshot = await page.evaluate(({ form: rule, expectedPath, aliyunSelector }) => {
     const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
       return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
     const forms = [...document.forms];
@@ -23,7 +24,7 @@ async function missingChallengeForm(page, target, rule) {
     });
     const destination = form && new URL(form.action, location.href);
     const challenge = document.querySelector('iframe,.cf-turnstile,[data-sitekey],.h-captcha,.g-recaptcha,altcha-widget,'
-      + '#sl-check,.site-cap,#aliyunCaptcha-window-popup,#aliyunCaptcha-window-embed,#aliyunCaptcha-mask,'
+      + '#sl-check,.site-cap,' + aliyunSelector + ','
       + 'input[name*=captcha i],textarea[name*=captcha i],input[name*=turnstile i],textarea[name*=turnstile i]');
     return { bodyText: String(document.body?.innerText ?? ''),
       loaded: document.readyState === 'complete',
@@ -40,7 +41,7 @@ async function missingChallengeForm(page, target, rule) {
           && el.form === form && String(el.value).trim().length > 0)
         && new Set(fields).size === fields.length && form.elements.length === fields.length,
     };
-  }, { form: rule.dailyUnsignedForm, expectedPath: rule.expectedPath });
+  }, { form: rule.dailyUnsignedForm, expectedPath: rule.expectedPath, aliyunSelector: ALIYUN_WIDGET_SELECTOR });
   return snapshot.loaded && snapshot.authenticated && !snapshot.hasPassword && snapshot.shellOnly
     && classifyPageText({ url: url.href, ...snapshot }).status === 'ready'
     && (!rule.completedTextPattern || !new RegExp(rule.completedTextPattern, 'iu').test(snapshot.bodyText))
@@ -57,14 +58,18 @@ async function reserveRecovery(config, target, scope) {
       if (error.code === 'ENOENT') return { version: 1, entries: [] };
       throw error;
     });
-    if (stored.version !== 1 || !Array.isArray(stored.entries) || stored.entries.length > 1024
-      || stored.entries.some(entry => !/^[a-f0-9]{64}$/.test(entry?.key ?? '')
-        || !Number.isFinite(Date.parse(entry.at)))) throw new Error('Invalid daily form recovery record');
+    if (stored?.version !== 1 || !Array.isArray(stored.entries) || stored.entries.length > 1024
+      || stored.entries.some(entry => typeof entry?.key !== 'string' || !/^[a-f0-9]{64}$/.test(entry.key)
+        || typeof entry.at !== 'string' || !Number.isFinite(Date.parse(entry.at)))
+      || new Set(stored.entries.map(entry => entry.key)).size !== stored.entries.length) {
+      throw new Error('Invalid daily form recovery record');
+    }
     const key = createHash('sha256').update(JSON.stringify(evidenceBinding(target, config))).digest('hex');
     if (stored.entries.some(entry => entry.key === key)
       || partitionSubmissions(await scope.pending(), target, config).current.length) return false;
     const at = new Date();
-    const entries = stored.entries.filter(entry => Date.parse(entry.at) >= at.getTime() - 30 * 86400000).slice(-1023);
+    const entries = stored.entries.filter(entry => Date.parse(entry.at) >= at.getTime() - 30 * 86400000);
+    if (entries.length >= 1024) return false;
     await atomicWriteJson(file, { version: 1, entries: [...entries, { key, at: at.toISOString() }] });
     return true;
   } finally { await releaseRunLock(lease); }

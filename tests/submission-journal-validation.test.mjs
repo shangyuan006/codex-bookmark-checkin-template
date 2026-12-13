@@ -60,3 +60,41 @@ test('repeated observations fold without losing time, count, state transitions o
   await fs.writeFile(file, JSON.stringify({ version: 1, entries: [entry] }));
   await assert.rejects(readSubmissionJournal(file));
 });
+
+test('verification clocks fold on copies while diagnostic changes and attempt identities remain distinct', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'journal-verification-clocks-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'journal.json'), target = { origin: 'https://checkin.example' };
+  let time = Date.parse('2026-12-13T08:00:00Z');
+  const scope = createSubmissionScope(file, target, {}, { now: () => new Date(time) });
+  await scope.begin();
+  const diagnostic = { submissionRequestCount: 1, verification: { provider: 'cloudflare', widgetStage: 'checking',
+    startedAt: new Date(time).toISOString(), firstWidgetAfterMs: 10,
+    events: [{ kind: 'widget_checking', elapsedMs: 10, provider: 'cloudflare' }],
+    errorObservations: [{ code: 600010, elapsedMs: 20, attemptId: 1, phase: 'after_click' }],
+    click: { clicked: true, outcome: 'challenge_checkbox_clicked', attemptId: 1,
+      startedAt: new Date(time).toISOString(), details: { frameStableMs: 3000, reservationWaitMs: 1, positionStable: true } } } };
+  const observe = async value => { time += 5000; await scope.observe({ status: 'interactive_challenge', submissionDiagnostics: value }); };
+  await observe(diagnostic);
+  const original = (await readSubmissionJournal(file)).entries[0].history.at(-1).submissionObservation;
+  const clocks = structuredClone(diagnostic);
+  clocks.verification.startedAt = new Date(time).toISOString(); clocks.verification.firstWidgetAfterMs = 100;
+  clocks.verification.events[0].elapsedMs = 200; clocks.verification.errorObservations[0].elapsedMs = 210;
+  clocks.verification.click.startedAt = new Date(time).toISOString(); clocks.verification.click.details.frameStableMs = 4000;
+  const before = structuredClone(clocks); await observe(clocks); assert.deepEqual(clocks, before);
+  let history = (await readSubmissionJournal(file)).entries[0].history;
+  assert.equal(history.length, 2); assert.equal(history.at(-1).observations, 2);
+  assert.deepEqual(history.at(-1).submissionObservation, original, 'retain the representative diagnostic timeline');
+  for (const mutate of [value => value.verification.provider = 'aliyun',
+    value => value.verification.widgetStage = 'expired', value => value.verification.events[0].kind = 'widget_expired',
+    value => value.verification.errorObservations[0].code++, value => value.verification.errorObservations[0].phase = 'before_click',
+    value => value.verification.click.attemptId++, value => value.verification.click.details.positionStable = false,
+    value => value.submissionRequestCount++]) {
+    const changed = structuredClone(clocks); mutate(changed);
+    const count = (await readSubmissionJournal(file)).entries[0].history.length;
+    await observe(changed); await observe(clocks);
+    assert.equal((await readSubmissionJournal(file)).entries[0].history.length, count + 2);
+  }
+  assert.equal((await scope.pending()).length, 1);
+  await assert.rejects(createSubmissionScope(file, target, {}).begin());
+});

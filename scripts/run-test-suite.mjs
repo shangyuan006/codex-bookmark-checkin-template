@@ -11,7 +11,9 @@ const candidates = (await fs.readdir(path.join(root, 'tests'))).filter(name => n
 const files = [];
 for (const name of candidates) {
   const contract = contractFile.test(name);
-  if (suite === 'contracts' ? contract : !contract && !/\bCHECKIN_BROWSER_FIXTURES\b/.test(await fs.readFile(path.join(root, 'tests', name), 'utf8'))) {
+  // Mixed files also contain ordinary tests. Load every non-contract file with
+  // browser fixtures disabled rather than silently excluding its unit cases.
+  if (suite === 'contracts' ? contract : !contract) {
     files.push('tests/' + name);
   }
 }

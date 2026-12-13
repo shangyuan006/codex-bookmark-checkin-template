@@ -3,6 +3,7 @@ import { sanitizeSequentialClickDiagnostics } from './sequential-click-diagnosti
 import { hasCloudflareDomFrame, hasVisibleCloudflareFrame } from './challenge-frame-state.mjs';
 import { readClosedShadowChallengeState } from './closed-shadow-challenge.mjs';
 import { verificationSessionRecoveryPolicy } from './unsigned-recovery.mjs';
+import { CLOUDFLARE_HOST, ALIYUN_WIDGET_SELECTOR } from './verification-providers.mjs';
 
 export function getSamePageManualRule(target, config) {
   const raw = config.samePageManualCheckinRules?.[target.origin];
@@ -111,18 +112,18 @@ export async function readSamePageReadiness(page, target, rule) {
   }), rule);
   let provider = rule.verificationProvider;
   if (provider === 'auto') {
-    const visible = await page.evaluate(() => {
+    const visible = await page.evaluate(({ cloudflareHost, aliyunSelector }) => {
       const shown = element => { const r = element.getBoundingClientRect(), s = getComputedStyle(element);
         return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
       return {
-        aliyun: [...document.querySelectorAll('#aliyunCaptcha-window-popup,#aliyunCaptcha-window-embed,#aliyunCaptcha-mask')].some(shown),
+        aliyun: [...document.querySelectorAll(aliyunSelector)].some(shown),
         cloudflare: [...document.querySelectorAll('iframe[src]')].some(element => {
           try { const url = new URL(element.src);
-            return url.protocol === 'https:' && url.hostname === 'challenges.cloudflare.com'
+            return url.protocol === 'https:' && (url.hostname === cloudflareHost || url.hostname.endsWith('.' + cloudflareHost))
               && !url.username && !url.password && shown(element); } catch { return false; }
         }),
       };
-    });
+    }, { cloudflareHost: CLOUDFLARE_HOST, aliyunSelector: ALIYUN_WIDGET_SELECTOR });
     // Do not gate the existing closed-root click helper on Playwright's later
     // frame attachment or a stale Frame owner. Inspect the browser DOM first.
     if (!visible.cloudflare) visible.cloudflare = await hasCloudflareDomFrame(page) === true;
@@ -152,7 +153,7 @@ export async function readSamePageReadiness(page, target, rule) {
       if (/点击.*验证|点击.*开始/.test(text)) return 'awaiting_trigger';
       return 'visible_unknown';
     },rule.verificationProvider === 'auto'
-      ? '#aliyunCaptcha-window-popup,#aliyunCaptcha-window-embed,#aliyunCaptcha-mask' : rule.widgetSelector);
+      ? ALIYUN_WIDGET_SELECTOR : rule.widgetSelector);
   }
   const action = samePageActionLocator(page, rule);
   const actionCount = await action.count();

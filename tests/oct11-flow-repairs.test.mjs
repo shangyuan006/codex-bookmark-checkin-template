@@ -64,7 +64,7 @@ test('native cycle recovery preserves an older intent, allows one new action, an
   let allowed=false, posts=0, aborted=0, route;
   await guardPageSubmissions({route:async(_match,handler)=>{route=handler;}},target,scope,{readOnly:()=>!allowed});
   const submit=()=>route({request:()=>({url:()=>origin+'/attendance.php',method:()=> 'POST'}),
-    abort:async()=>{aborted++;},continue:async()=>{posts++;}});
+    abort:async()=>{aborted++;},fallback:async()=>{posts++;}});
   await submit(); assert.equal(aborted,1); assert.equal(posts,0);
   allowed=await resumeNativeDailyCycle(scope,current,origin,{});
   assert.equal(allowed,true);

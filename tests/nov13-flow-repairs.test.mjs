@@ -215,7 +215,7 @@ test('offline Edge completes a delayed captcha replay on the retained tab with o
   await page.goto(origin + '/calendar');
   const retained = new Proxy(page, { get(object, key) {
     if (key === 'route') return (match, handler) => page.route(match, route => handler({
-      request: () => route.request(), abort: value => route.abort(value), continue: () => route.fallback() }));
+      request: () => route.request(), abort: value => route.abort(value), fallback: () => route.fallback() }));
     if (['goto', 'reload', 'close'].includes(key)) return () => assert.fail('retained page must stay intact');
     const value = Reflect.get(object, key); return typeof value === 'function' ? value.bind(object) : value;
   } });

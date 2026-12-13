@@ -167,6 +167,35 @@ for (const [name, change, outcome] of [['success', {}, 'verification_reloaded'],
 });
 
 const browserFixture = { skip: process.env.CHECKIN_BROWSER_FIXTURES !== '1', timeout: 35000 };
+
+test('Retry budget capacity never evicts live reservations and only expires old entries', async t => {
+  const config = await privateFixture(t), f = recoveryPage(), scope = { allPending: async () => [] };
+  const file = path.join(path.dirname(config.submissionJournalPath), 'verification-load-recovery.json');
+  const entries = Array.from({ length: 2048 }, (_, i) => ({ key: i.toString(16).padStart(64, '0'), at: new Date().toISOString() }));
+  await fs.writeFile(file, JSON.stringify({ version: 1, entries }));
+  const options = { accountFingerprint: 'a'.repeat(64), readStatus: async () => ({ status: 'unconfirmed', accountFingerprint: 'a'.repeat(64) }) };
+  assert.equal((await recoverVerificationLoad(f.page, target, config, nativeRule, scope, options)).attempted, false);
+  assert.equal(f.clicks(), 0); assert.deepEqual(JSON.parse(await fs.readFile(file)).entries, entries);
+  entries[0].at = new Date(Date.now() - 31 * 86400000).toISOString();
+  await fs.writeFile(file, JSON.stringify({ version: 1, entries }));
+  assert.equal((await recoverVerificationLoad(f.page, target, config, nativeRule, scope, options)).recovered, true);
+  const saved = JSON.parse(await fs.readFile(file)).entries;
+  assert.equal(saved.length, 2048); assert.deepEqual(saved.slice(0, -1), entries.slice(1));
+});
+
+test('Retry rejects corrupt, duplicate and oversized budgets without changing them', async t => {
+  const config = await privateFixture(t), f = recoveryPage(), file = path.join(path.dirname(config.submissionJournalPath), 'verification-load-recovery.json');
+  const entry = { key: '0'.repeat(64), at: new Date().toISOString() };
+  for (const source of ['{broken', 'null', JSON.stringify({ version: 1, entries: [entry, entry] }),
+    JSON.stringify({ version: 1, entries: [{ ...entry, at: 123 }] }),
+    JSON.stringify({ version: 1, entries: Array.from({ length: 2049 }, (_, i) => ({ ...entry, key: i.toString(16).padStart(64, '0') })) })]) {
+    await fs.writeFile(file, source);
+    const result = await recoverVerificationLoad(f.page, target, config, nativeRule, { allPending: async () => [] },
+      { accountFingerprint: 'a'.repeat(64), readStatus: async () => ({ status: 'unconfirmed', accountFingerprint: 'a'.repeat(64) }) });
+    assert.equal(result.attempted, false); assert.equal(f.clicks(), 0);
+    assert.equal(await fs.readFile(file, 'utf8'), source);
+  }
+});
 async function offlinePage(t, signed = false, change = {}) {
   const config = await privateFixture(t), browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close()); const context = await browser.newContext(), page = await context.newPage();

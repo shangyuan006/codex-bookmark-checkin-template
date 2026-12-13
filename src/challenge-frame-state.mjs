@@ -1,5 +1,6 @@
 import { nativeChallengeFrameIsAllowed } from './native-checkin-action.mjs';
 import { readChallengeWidgetReadiness } from './challenge-widget-readiness.mjs';
+import { isCloudflareFrameUrl } from './verification-providers.mjs';
 
 // An attached Frame can outlive its owner or wait on a renderer that is being
 // replaced. Such a read must not consume the site's entire verification window.
@@ -25,8 +26,7 @@ async function inspectFrame(frame, { readiness = false, timeoutMs = 500 } = {}) 
 export async function hasVisibleCloudflareFrame(page, expectedOrigin) {
   const frames = (page.frames?.() ?? []).filter(frame => {
     try { const url = new URL(frame.url());
-      return url.protocol === 'https:' && url.hostname === 'challenges.cloudflare.com' && url.origin !== expectedOrigin
-        && !url.username && !url.password;
+      return isCloudflareFrameUrl(url.href) && url.origin !== expectedOrigin;
     } catch { return false; }
   });
   const observations = await Promise.all(frames.map(frame => inspectFrame(frame)));
@@ -54,40 +54,35 @@ async function inspectCloudflareDomFrame(page, { visibleOnly, onClient }) {
     if (typeof page.context?.()?.newCDPSession !== 'function') return null;
     client = await page.context().newCDPSession(page);
     if (!onClient(client)) return null;
-    const { root } = await client.send('DOM.getDocument', { depth: -1, pierce: true });
     const candidates = [];
+    let unresolvedFrame = false;
+    // Prefer the live frame tree. It avoids serializing the full DOM for the
+    // common attached-frame case, including a replacement with no DOM src yet.
+    const visit = async tree => {
+      if (!tree) return;
+      if (isCloudflareFrameUrl(tree.frame?.url)) {
+        try {
+          const owner = await client.send('DOM.getFrameOwner', { frameId: tree.frame.id });
+          if (owner.backendNodeId) candidates.push(owner.backendNodeId);
+          else unresolvedFrame = true;
+        } catch { unresolvedFrame = true; }
+      }
+      for (const child of tree.childFrames ?? []) await visit(child);
+    };
+    await client.send('Page.getFrameTree').then(({ frameTree }) => visit(frameTree)).catch(() => {});
     const walk = node => {
       const attrs = node.attributes ?? [], index = attrs.indexOf('src');
       if (node.nodeName === 'IFRAME' && index >= 0) {
-        try {
-          const url = new URL(attrs[index + 1]);
-          if (url.protocol === 'https:' && url.hostname === 'challenges.cloudflare.com'
-            && !url.username && !url.password) candidates.push(node.backendNodeId);
-        } catch { /* An unattached or unrelated iframe is not a provider. */ }
+        if (isCloudflareFrameUrl(attrs[index + 1])) candidates.push(node.backendNodeId);
       }
       for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) walk(child);
       if (node.contentDocument) walk(node.contentDocument);
     };
-    walk(root);
-    // During an iframe replacement its live source can be present in the frame
-    // tree before the DOM src attribute or Playwright Frame owner is available.
     if (!candidates.length) {
-      const { frameTree } = await client.send('Page.getFrameTree');
-      const visit = async tree => {
-        if (!tree) return;
-        try {
-          const url = new URL(tree.frame?.url);
-          if (url.protocol === 'https:' && url.hostname === 'challenges.cloudflare.com'
-            && !url.username && !url.password) {
-            const owner = await client.send('DOM.getFrameOwner', { frameId: tree.frame.id });
-            if (owner.backendNodeId) candidates.push(owner.backendNodeId);
-          }
-        } catch { /* Detached frames cannot establish a provider. */ }
-        for (const child of tree.childFrames ?? []) await visit(child);
-      };
-      await visit(frameTree);
+      const { root } = await client.send('DOM.getDocument', { depth: -1, pierce: true });
+      walk(root);
     }
-    if (!visibleOnly) return candidates.length > 0;
+    if (!visibleOnly) return candidates.length > 0 ? true : unresolvedFrame ? null : false;
     for (const backendNodeId of candidates) {
       const { object } = await client.send('DOM.resolveNode', { backendNodeId, objectGroup: 'checkin-provider' });
       if (!object?.objectId) continue;
@@ -102,7 +97,7 @@ async function inspectCloudflareDomFrame(page, { visibleOnly, onClient }) {
       });
       if (result?.value === true) return true;
     }
-    return false;
+    return unresolvedFrame ? null : false;
   } catch { return null; }
   finally {
     await client?.send('Runtime.releaseObjectGroup', { objectGroup: 'checkin-provider' }).catch(() => {});

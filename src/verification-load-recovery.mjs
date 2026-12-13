@@ -14,16 +14,19 @@ async function reserve(config, target, rule, accountFingerprint, scope) {
       if (error.code === 'ENOENT') return { version: 1, entries: [] };
       throw error;
     });
-    if (stored.version !== 1 || !Array.isArray(stored.entries) || stored.entries.length > 2048
-      || stored.entries.some(e => !/^[a-f0-9]{64}$/.test(e?.key ?? '') || !Number.isFinite(Date.parse(e.at)))) {
+    if (stored?.version !== 1 || !Array.isArray(stored.entries) || stored.entries.length > 2048
+      || stored.entries.some(e => typeof e?.key !== 'string' || !/^[a-f0-9]{64}$/.test(e.key)
+        || typeof e.at !== 'string' || !Number.isFinite(Date.parse(e.at)))
+      || new Set(stored.entries.map(e => e.key)).size !== stored.entries.length) {
       throw new Error('Invalid verification recovery budget');
     }
     const key = createHash('sha256').update(JSON.stringify([evidenceBinding(target, config),
       submissionProfileBinding(target, config), accountFingerprint, rule.expectedPath])).digest('hex');
     if (stored.entries.some(e => e.key === key) || (await scope.allPending()).length) return false;
     const at = new Date();
-    await atomicWriteJson(file, { version: 1, entries: [...stored.entries
-      .filter(e => Date.parse(e.at) >= at.getTime() - 30 * 86400000).slice(-2047), { key, at: at.toISOString() }] });
+    const entries = stored.entries.filter(e => Date.parse(e.at) >= at.getTime() - 30 * 86400000);
+    if (entries.length >= 2048) return false;
+    await atomicWriteJson(file, { version: 1, entries: [...entries, { key, at: at.toISOString() }] });
     return true;
   } finally { await releaseRunLock(lease); }
 }

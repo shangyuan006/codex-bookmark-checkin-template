@@ -186,7 +186,7 @@ for (const rejected of [true, false]) test(`offline generic submission retains n
   // Let the security route fall through to the offline fixture, never network.
   const proxy = new Proxy(page, { get(object, key) {
     if (key === 'route') return (match, handler) => page.route(match, route => handler({
-      request: () => route.request(), abort: code => route.abort(code), continue: () => route.fallback() }));
+      request: () => route.request(), abort: code => route.abort(code), fallback: () => route.fallback() }));
     const value = Reflect.get(object, key); return typeof value === 'function' ? value.bind(object) : value;
   } });
   const file = path.join(dir, 'journal.json'), config = { submissionJournalPath: file,

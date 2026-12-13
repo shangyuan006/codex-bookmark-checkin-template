@@ -177,6 +177,29 @@ test('missing challenge recovery is once per cycle even after helper reconnect o
   assert.equal(gets, 2);
 });
 
+test('daily form budget preserves live capacity, refuses corruption and only removes expired reservations', fixture, async t => {
+  const config = await privateConfig(t), browser = await offlineBrowser(t), page = await browser.newPage();
+  let gets = 0;
+  await page.route('**/*', route => { gets++; return route.fulfill({ contentType: 'text/html', body: shell }); });
+  await page.goto(origin + '/daily.php');
+  const file = path.join(path.dirname(config.submissionJournalPath), 'daily-form-recovery.json');
+  const entries = Array.from({ length: 1024 }, (_, i) => ({ key: i.toString(16).padStart(64, '0'), at: new Date().toISOString() }));
+  const run = () => recoverMissingDailyFormChallenge(page, target, config, formRule(config));
+  await fs.writeFile(file, JSON.stringify({ version: 1, entries }));
+  assert.equal((await run()).attempted, false); assert.equal(gets, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(file)).entries, entries);
+  for (const source of ['null', '{broken', JSON.stringify({ version: 1, entries: [entries[0], entries[0]] }),
+    JSON.stringify({ version: 1, entries: [{ ...entries[0], at: 123 }] })]) {
+    await fs.writeFile(file, source); await assert.rejects(run());
+    assert.equal(gets, 1); assert.equal(await fs.readFile(file, 'utf8'), source);
+  }
+  entries[0].at = new Date(Date.now() - 31 * 86400000).toISOString();
+  await fs.writeFile(file, JSON.stringify({ version: 1, entries }));
+  assert.equal((await run()).attempted, true); assert.equal(gets, 2);
+  const saved = JSON.parse(await fs.readFile(file)).entries;
+  assert.equal(saved.length, 1024); assert.deepEqual(saved.slice(0, -1), entries.slice(1));
+});
+
 test('read-only, observer and missing opt-in never reload an empty form', fixture, async t => {
   const config = await privateConfig(t), browser = await offlineBrowser(t), page = await browser.newPage();
   let gets = 0;

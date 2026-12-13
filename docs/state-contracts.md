@@ -34,7 +34,9 @@
 | `data/reauth-checkin-state.json`、`data/agentrouter-<accountKey>-state.json` | `reauth-checkin.mjs` / OAuth、分账号复核 | 当前写入 `version: 2`，兼容旧记录。按账号和日期保存退出、重新登录及奖励核验阶段；旧日期或仅登录成功不能判定今日奖励到账。 |
 | `data/qa-cache.json` | 问答缓存模块 / 问答适配器 | 本地答案缓存，不是签到证据。不能把它合并进跨站点提交记录。 |
 | `data/code-integrity.json` | `runtime-integrity.mjs` / 预检与发布检查 | `schemaVersion: 1`；保存代码指纹及版本信息。仅在审阅和验收后显式更新，不在发现差异时自动接受。 |
-| 提交日志同目录的 `daily-form-recovery.json` | `daily-form-recovery.mjs` / 原生表单执行 | `version: 1`；在 GET 前原子保存目标、账号和周期的哈希及尝试时间，每周期最多一次。失败也消耗次数；不保存表单值，不解除提交隔离，不作为完成证据。只读复核和观察进程不触发恢复。 |
+| 提交日志同目录的 `daily-form-recovery.json` | `daily-form-recovery.mjs` / 原生表单执行 | `version: 1`；独立 `.lock`，在 GET 前原子保存目标、账号、动作和周期的哈希及 `at`，每周期最多一次。最多 1024 条，清理超过 30 天的记录；有效记录占满时拒绝新增，损坏、重复键或超限均拒绝恢复。失败也消耗次数；不保存表单值，不解除提交隔离，不作为完成证据。只读复核和观察进程不触发恢复。 |
+| 提交日志同目录的 `verification-load-recovery.json` | `verification-load-recovery.mjs` / 验证加载失败恢复 | `version: 1`；独立 `.lock`，原子保存目标、账号、动作、周期、Profile、账号指纹及页面路径的哈希和 `at`。最多 2048 条，清理超过 30 天的记录；容量不足、损坏、重复键或超限时拒绝恢复。预留后失败仍消耗次数，不能解除提交隔离。 |
+| 提交日志同目录的 `verification-session-recovery.json` | `verification-session-recovery.mjs` / 显式原生会话 GET 准备 | `version: 1`；保存目标、账号、动作、周期、Profile 和账号指纹的哈希，以及 `reservedAt`、`documentStartedAt`。锁顺序固定为提交日志 `.lock` 后预算 `.lock`，锁内复核当前目标同周期日志并预留，不执行页面或网络读取。无关目标日志变化不影响准备；当前目标变化、锁竞争、损坏或重复键拒绝恢复。最多 2048 条，清理超过 30 天的记录，有效记录占满时拒绝新增。失败仍消耗次数，不清除意图，不点击，不确认签到。 |
 
 提交日志可选 `nativeChallenge` 保持旧记录兼容，包含 `version: 1`、`ruleKey`、`documentStartedAt`，以及点击预留时间 `clickReservedAt` 或尝试结束时间 `endedAt` 和固定 `outcome`。显式执行只可接续原文档已绑定但未消耗的一次 CF 点击；预留和结束均使用提交日志锁。一次实际点击、明确失败或超时后，同目标、账号、动作和周期的新意图也不能重用次数。旧未绑定记录不补绑为可点击，日志损坏时继续拒绝动作；这些字段不确认签到，也不解除提交保护。
 
@@ -76,6 +78,8 @@
 ## 提交观察与配置生成记录
 
 `data/submission-journal.json` 只折叠相邻且状态、证据来源、诊断摘要相同的 `read_only_unconfirmed` 观察。折叠项用 `firstAt` 保存首次时间、`at` 保存末次时间，`observations` 保存正整数次数。状态变化、恢复动作和确认事件保持原顺序，未确认提交仍为 `uncertain`。观察仍更新末次时间；这项优化控制历史增长，不取消提交隔离，也不归档或删除旧提交。
+
+验证诊断折叠只在比较副本中忽略观察开始时间、首次组件耗时、事件和错误的相对时间，以及点击诊断的纯等待时长。原始代表记录的计时字段保留；提供方、阶段、错误码、错误阶段、尝试编号、请求次数和布尔状态变化均单独保存。每次观察仍立即持久化末次时间和次数，不采用延迟落盘。
 
 `config/config.generated.local.json` 由成功的配置生成流程写入，使用 `schemaVersion: 1`。它只保存生成时间、是否跟踪标准输入、是否启用公共规则和输入/运行配置哈希，不保存配置值；该文件受 Git 忽略。生成器记录实际读取的源对象，避免并发编辑被误记为已同步。健康检查和预检只读比对，返回 `matching`、`drift`、`untracked` 或 `unreadable`。旧配置缺少记录时为 `untracked`，检查不会自行建立基线或改写配置。使用自定义问卷路径的生成结果也标记为 `untracked`。
 

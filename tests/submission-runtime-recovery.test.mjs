@@ -49,7 +49,7 @@ test("read-only browser verification blocks background action requests before re
   const page={route:async(filter,callback)=>{assert.equal(filter(new URL(`${origin}/api/user/checkin`)),true);handler=callback;}};
   await guardPageSubmissions(page,target,{begin:async()=>{starts++;}},{readOnly:true});
   const route=method=>({request:()=>({url:()=>`${origin}/api/user/checkin`,method:()=>method}),
-    abort:async()=>{aborts++;},continue:async()=>{continues++;}});
+    abort:async()=>{aborts++;},fallback:async()=>{continues++;}});
   await handler(route("POST"));await handler(route("GET"));
   assert.equal(starts,0);assert.equal(aborts,1);assert.equal(continues,1);
 });

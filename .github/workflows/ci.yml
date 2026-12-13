@@ -35,7 +35,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npm run contract:check
+      - run: npm run test:contracts
+      - run: npm run test:unit
       - run: npm run modules:check
       - run: npm run integrity:check
       - name: Scan tracked files for private data

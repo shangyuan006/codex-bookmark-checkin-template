@@ -220,7 +220,7 @@ test('offline Edge recovers a rejected submission after reopening and reserves a
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<button onclick="fetch('/api/checkin',{method:'POST'}).then(r=>r.json()).then(b=>{if(b.success){this.textContent='已签到';this.disabled=true}})">签到</button>` });
   });
   const guarded = { route: (match, handler) => page.route(match, route => handler({
-    request: () => route.request(), abort: code => route.abort(code), continue: () => route.fallback(),
+    request: () => route.request(), abort: code => route.abort(code), fallback: () => route.fallback(),
   })) };
   await guardPageSubmissions(guarded, target, f.scope, { readOnly: () => frozen });
   await page.goto(origin + '/profile');

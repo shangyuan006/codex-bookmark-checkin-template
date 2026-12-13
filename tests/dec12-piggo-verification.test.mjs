@@ -28,9 +28,9 @@ async function directory(t) {
 test('provider discovery uses the live frame tree when a replacement has no DOM src yet', async () => {
   for (const [url, visible, expected] of [[cf, true, true], [cf, false, false],
     ['https://challenges.cloudflare.com.example/fixture', true, false]]) {
-    let owners = 0, detached = 0;
+    let owners = 0, detached = 0, documents = 0;
     const client = { send: async (method, params) => {
-      if (method === 'DOM.getDocument') return { root: { children: [{ nodeName: 'IFRAME', backendNodeId: 7 }] } };
+      if (method === 'DOM.getDocument') { documents++; return { root: { children: [{ nodeName: 'IFRAME', backendNodeId: 7 }] } }; }
       if (method === 'Page.getFrameTree') return { frameTree: { frame: { url: origin }, childFrames: [{ frame: { id: 'fixture', url } }] } };
       if (method === 'DOM.getFrameOwner') { owners++; assert.equal(params.frameId, 'fixture'); return { backendNodeId: 7 }; }
       if (method === 'DOM.resolveNode') return { object: { objectId: 'owner' } };
@@ -39,7 +39,20 @@ test('provider discovery uses the live frame tree when a replacement has no DOM 
     }, detach: async () => detached++ };
     assert.equal(await hasCloudflareDomFrame({ context: () => ({ newCDPSession: async () => client }) }), expected);
     assert.equal(owners, url === cf ? 1 : 0); assert.equal(detached, 1);
+    assert.equal(documents, url === cf ? 0 : 1, 'known frame owners avoid full DOM serialization');
   }
+});
+
+test('a known provider with an unreadable CDP owner cannot prove widget absence', async () => {
+  let detached = 0;
+  const client = { send: async method => {
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'child', url: cf } } };
+    if (method === 'DOM.getFrameOwner') throw Error('replacing');
+    if (method === 'DOM.getDocument') return { root: { children: [] } };
+    return {};
+  }, detach: async () => { detached++; } };
+  assert.equal(await hasCloudflareDomFrame({ context: () => ({ newCDPSession: async () => client }) }), null);
+  assert.equal(detached, 1);
 });
 
 test('a stalled Frame owner stays unresolved and cannot delay the next readiness check', async () => {
@@ -195,7 +208,7 @@ for (const replay of [true, false]) test(`offline Edge observes a 12-second CF f
   const result = await continueNativeSamePage(page, target, config, { waitMs: replay ? 20000 : 10000,
     readReady: async (...args) => {
       // Install the offline endpoint after the production guard route, whose
-      // normal route.continue intentionally dispatches to the actual server.
+      // fallback preserves the earlier offline route in the handler chain.
       if (!routed) { routed = true; await page.route(origin + '/attendance', attendance); }
       return readSamePageReadiness(...args);
     },

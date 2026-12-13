@@ -1,4 +1,5 @@
 import { assertBookmarkNavigation } from './security.mjs';
+import { CLOUDFLARE_HOST } from './verification-providers.mjs';
 
 const attributes = node => Object.fromEntries(Array.from({ length: (node.attributes?.length ?? 0) / 2 },
   (_, i) => [node.attributes[i * 2], node.attributes[i * 2 + 1]]));
@@ -15,8 +16,8 @@ function descendants(root) {
 const allowedUrl = raw => {
   try {
     const url = new URL(raw);
-    return url.protocol === 'https:' && (url.hostname === 'challenges.cloudflare.com'
-      || url.hostname.endsWith('.challenges.cloudflare.com'));
+    return url.protocol === 'https:' && (url.hostname === CLOUDFLARE_HOST
+      || url.hostname.endsWith('.' + CLOUDFLARE_HOST));
   } catch { return false; }
 };
 const box = model => {

@@ -16,6 +16,14 @@ export function unsignedRecoveryPolicy(target, config = {}) {
   return raw.actionType === (target.actionType ?? 'checkin') ? raw : null;
 }
 
+// Legacy calendar rules predate rejectionEvidence. Keep their reviewed adapter
+// endpoint here; the generic same-page engine uses configured path/method pairs.
+export function unsignedRecoveryEndpoints(target, config, step) {
+  if (!unsignedRecoveryPolicy(target, config)) return [];
+  return step.rejectionEvidence?.length ? step.rejectionEvidence
+    : [{ urlPath: '/v1/web/calendar/attendance', methods: ['POST'] }];
+}
+
 export function verificationSessionRecoveryPolicy(target, config = {}) {
   const samePage = config.samePageManualCheckinRules?.[target.origin], raw = samePage?.verificationSessionRecovery;
   if (!raw || raw.enabled === false) return null;

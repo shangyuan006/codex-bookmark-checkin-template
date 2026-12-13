@@ -9,6 +9,9 @@ import { createSubmissionScope, readSubmissionJournal } from '../src/submission-
 import { dailyReadinessEvidence } from '../src/checkin-evidence.mjs';
 import { nativeReplayChallengeKey } from '../src/sequential-verification-recovery.mjs';
 import { validateRuntimeConfig } from '../src/runtime-config.mjs';
+import { acquireRunLock, releaseRunLock } from '../src/run-lock.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const origin = 'https://recovery.example', target = { origin, actionType: 'daily_checkin' };
 const at = new Date('2026-12-13T04:00:00Z'), accountFingerprint = 'a'.repeat(64);
@@ -124,6 +127,97 @@ test('a failed GET consumes its one preparation without releasing the journal', 
   const f = await fixture(t, 'get_failed'), result = await f.run();
   assert.equal(result.outcome, 'reload_failed'); assert.equal(result.recovered, false); assert.equal(result.attempted, true);
   assert.equal((await f.run()).outcome, 'already_reserved'); assert.equal(f.page.visits, 1);
+});
+
+for (const other of [{ origin: 'https://other.example' }, { accountKey: 'another' },
+  { actionType: 'another_action' }, { priorCycle: true }]) {
+  test(`unrelated journal updates do not cancel preparation: ${JSON.stringify(other)}`, async t => {
+    const f = await fixture(t);
+    const otherScope = createSubmissionScope(f.config.submissionJournalPath, { ...target, ...other }, f.config,
+      { now: () => other.priorCycle ? new Date(at.getTime() - 86400000) : at });
+    await otherScope.begin();
+    f.options.delay = () => otherScope.observe({ status: 'interactive_challenge' });
+    assert.equal((await f.run()).outcome, 'reloaded');
+    assert.equal(f.page.visits, 1);
+    const journal = await readSubmissionJournal(f.config.submissionJournalPath);
+    assert.equal(journal.entries.length, 1);
+    assert.equal(journal.entries[0].state, 'uncertain');
+  });
+}
+
+test('journal lock contention cannot reserve a budget or reload a document', async t => {
+  const f = await fixture(t), lease = await acquireRunLock(f.config.submissionJournalPath + '.lock');
+  try {
+    assert.equal((await f.run()).attempted, false);
+    assert.equal(f.page.visits, 0);
+    await assert.rejects(fs.access(path.join(f.root, 'verification-session-recovery.json')), { code: 'ENOENT' });
+  } finally { await releaseRunLock(lease); }
+  assert.equal((await f.run()).outcome, 'reloaded');
+});
+
+test('competing preparations can consume the durable budget at most once', async t => {
+  const f = await fixture(t);
+  const results = await Promise.all([f.run(), f.run()]);
+  assert.equal(results.filter(result => result.attempted).length, 1);
+  assert.equal(f.page.visits, 1);
+  assert.equal(JSON.parse(await fs.readFile(path.join(f.root, 'verification-session-recovery.json'))).entries.length, 1);
+  assert.equal(f.page.routes.length, 0);
+});
+
+test('separate processes cannot renew the same session preparation budget', async t => {
+  const f = await fixture(t);
+  const source = `
+    import { recoverVerificationSession } from './src/verification-session-recovery.mjs';
+    const { config, calendar, target, at } = JSON.parse(process.argv[1]);
+    let documentStartedAt = Date.parse(at) - 600000;
+    const ready = { widgetPresent: false, responseReady: false, verificationLoadFailed: false, verificationStage: 'absent' };
+    const page = { url: () => target.origin + '/calendar', evaluate: async () => documentStartedAt,
+      route: async () => {}, unroute: async () => {}, waitForLoadState: async () => {},
+      goto: async () => { documentStartedAt = Date.parse(at) - 500; } };
+    const result = await recoverVerificationSession(page, target, config, {
+      allowed: true, calendar, now: () => new Date(at), delay: async () => {},
+      readReady: async () => ready, readCalendar: async () => calendar,
+    });
+    process.stdout.write(JSON.stringify(result));
+  `;
+  const args = JSON.stringify({ config: f.config, calendar: f.options.calendar, target, at: at.toISOString() });
+  const results = await Promise.all([0, 1].map(async () => JSON.parse((await promisify(execFile)(process.execPath,
+    ['--input-type=module', '-e', source, args], { windowsHide: true })).stdout)));
+  assert.equal(results.filter(result => result.attempted).length, 1);
+  const saved = JSON.parse(await fs.readFile(path.join(f.root, 'verification-session-recovery.json')));
+  assert.equal(saved.entries.length, 1);
+  assert.equal((await f.run()).outcome, 'already_reserved');
+});
+
+const budgetEntry = i => ({ key: i.toString(16).padStart(64, '0'), reservedAt: at.toISOString(),
+  documentStartedAt: at.getTime() - 600000 });
+for (const invalid of [null, { version: 2, entries: [] }, { version: 1, entries: [null] },
+  { version: 1, entries: [{ ...budgetEntry(1), key: 'bad' }] },
+  { version: 1, entries: [{ ...budgetEntry(1), reservedAt: 'bad' }] },
+  { version: 1, entries: [{ ...budgetEntry(1), documentStartedAt: at.getTime() + 1 }] },
+  { version: 1, entries: [budgetEntry(1), budgetEntry(1)] },
+  { version: 1, entries: Array.from({ length: 2049 }, (_, i) => budgetEntry(i)) }]) {
+  test(`invalid session budget fails closed: ${invalid === null ? 'null' : JSON.stringify(invalid).slice(0, 100)}`, async t => {
+    const f = await fixture(t), file = path.join(f.root, 'verification-session-recovery.json');
+    const source = JSON.stringify(invalid); await fs.writeFile(file, source);
+    assert.equal((await f.run()).outcome, 'preparation_failed');
+    assert.equal(f.page.visits, 0); assert.equal(await fs.readFile(file, 'utf8'), source);
+  });
+}
+
+test('session budget capacity preserves live reservations and prunes only expired entries', async t => {
+  const f = await fixture(t), file = path.join(f.root, 'verification-session-recovery.json');
+  const entries = Array.from({ length: 2048 }, (_, i) => budgetEntry(i));
+  await fs.writeFile(file, JSON.stringify({ version: 1, entries }));
+  assert.equal((await f.run()).outcome, 'budget_full'); assert.equal(f.page.visits, 0);
+  assert.deepEqual(JSON.parse(await fs.readFile(file)).entries, entries);
+  entries[0].reservedAt = new Date(at.getTime() - 31 * 86400000).toISOString();
+  entries[0].documentStartedAt = Date.parse(entries[0].reservedAt) - 1;
+  await fs.writeFile(file, JSON.stringify({ version: 1, entries }));
+  assert.equal((await f.run()).outcome, 'reloaded');
+  const saved = JSON.parse(await fs.readFile(file)).entries;
+  assert.equal(saved.length, 2048);
+  assert.deepEqual(saved.slice(0, -1), entries.slice(1));
 });
 
 test('a no-click terminal attempt can recover once, but its replacement cannot renew an actual click budget', async t => {

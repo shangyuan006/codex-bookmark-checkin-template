@@ -99,7 +99,7 @@ for (const [withSafeLine, forceReadOnly] of [[false, false], [true, false], [fal
   assert.ok(route);
   for (const method of ['POST', 'GET']) {
     await route.handler({ request: () => ({ method: () => method, url: () => origin + '/attendance.php' }),
-      abort: async () => { aborted++; }, continue: async () => { continued++; } });
+      abort: async () => { aborted++; }, fallback: async () => { continued++; } });
   }
   assert.equal(aborted, 1);
   assert.equal(continued, 1);

@@ -34,7 +34,9 @@ test("CI retains dependency, test, public-safety, and bounded audit gates", asyn
 
   for (const command of [
     "npm ci",
-    "npm test",
+    "npm run contract:check",
+    "npm run test:contracts",
+    "npm run test:unit",
     "npm run modules:check",
     "npm run integrity:check",
     "./scripts/Scan-PublicSafety.ps1",

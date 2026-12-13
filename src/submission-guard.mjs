@@ -58,7 +58,7 @@ export async function guardPageSubmissions(page,target,scope,{readOnly=false}={}
       if(typeof readOnly==='function' ? readOnly() : readOnly) { await block(route, 'readOnlyBlockedCount'); return; }
       try { await (pageScopes.get(page)??scope).begin(); } catch { await block(route, 'intentBlockedCount'); return; }
     }
-    await route.continue();
+    await route.fallback();
   };
   await page.route(matches, handler);
   return { diagnostics: () => ({ ...diagnostics }), stop: () => page.unroute(matches, handler) };
@@ -177,7 +177,23 @@ export async function readSubmissionJournal(file) {
 
 function foldObservationHistory(history) {
   const output = [];
-  const summary = ({ at, firstAt, observations, ...event }) => JSON.stringify(event);
+  const summary = ({ at, firstAt, observations, ...event }) => {
+    // Compare a copy only. Keep the original diagnostic timeline in the folded
+    // representative; attempt identities, stages, errors and counts still differ.
+    const copy = structuredClone(event);
+    for (const key of ['submissionDiagnostics', 'verificationRecoveryDiagnostics']) {
+      const verification = copy.submissionObservation?.[key]?.verification;
+      if (!verification) continue;
+      delete verification.startedAt;
+      delete verification.firstWidgetAfterMs;
+      for (const item of [...(verification.events ?? []), ...(verification.errorObservations ?? [])]) delete item.elapsedMs;
+      if (verification.click) {
+        delete verification.click.startedAt;
+        for (const field of ['elapsedMs', 'frameStableMs', 'reservationWaitMs']) delete verification.click.details?.[field];
+      }
+    }
+    return JSON.stringify(copy);
+  };
   for (const event of history) {
     const previous = output.at(-1);
     // Only adjacent identical diagnostics fold. Recovery events and changes in

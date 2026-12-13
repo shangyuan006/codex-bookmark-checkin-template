@@ -1,4 +1,5 @@
 import { sanitizeChallengeClick, sanitizeVerificationError } from './challenge-click-diagnostics.mjs';
+import { isCloudflareFrameUrl, isAliyunVerificationUrl } from './verification-providers.mjs';
 
 // Persist only fixed stages, timestamps, counts and public numeric error codes. Never
 // persist console text, frame URLs, response bodies or verification tokens.
@@ -14,13 +15,8 @@ export function watchVerificationDiagnostics(page, { now = Date.now, watchdogMs 
   const errorObservations = [];
   const elapsed = () => Math.max(0, now() - startedAt);
   const isChallenge = value => {
-    try {
-      const url = new URL(value);
-      const cf = url.hostname === 'challenges.cloudflare.com';
-      const aliyun = ['o.alicdn.com', 'g.alicdn.com'].includes(url.hostname) && url.pathname.startsWith('/captcha-frontend/')
-        || /(?:^|\.)(?:captcha-open[^.]*|static-captcha[^.]*)\.aliyuncs\.com$/.test(url.hostname);
-      return provider === 'auto' ? cf || aliyun : provider === 'cloudflare' ? cf : aliyun;
-    } catch { return false; }
+    const cf = isCloudflareFrameUrl(value), aliyun = isAliyunVerificationUrl(value);
+    return provider === 'auto' ? cf || aliyun : provider === 'cloudflare' ? cf : aliyun;
   };
   const event = kind => { events.push({ kind, elapsedMs: elapsed(), provider: observedProvider }); if (events.length > 24) events.shift(); };
   const afterClick = () => {

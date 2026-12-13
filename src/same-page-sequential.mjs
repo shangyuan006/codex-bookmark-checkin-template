@@ -8,7 +8,7 @@ import { watchVerificationDiagnostics } from './verification-diagnostics.mjs';
 import { assertBookmarkNavigation, safeLogUrl } from './security.mjs';
 import { sequentialVerificationRecoveryKey, exactVerificationRejection, frozenSequentialRejection, nativeReplayChallengeKey, createSequentialVerificationRecoveryWait } from './sequential-verification-recovery.mjs';
 import { piggoCalendarRule, readPiggoCalendarState } from './piggo-calendar.mjs';
-import { unsignedRecoveryPolicy } from './unsigned-recovery.mjs';
+import { unsignedRecoveryPolicy, unsignedRecoveryEndpoints } from './unsigned-recovery.mjs';
 import { resumeConfiguredIdleUnlock } from './idle-unlock.mjs';
 import { resumeConfiguredRetainedLogin } from './retained-credential-login.mjs';
 import { recoverVerificationLoad } from './verification-load-recovery.mjs';
@@ -135,9 +135,14 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
       && Number.isFinite(documentStartedAt) && documentStartedAt > Date.parse(entries[0].startedAt)
       && ready.buttonReady && !ready.widgetPresent && !ready.responseReady) {
       let lateRequest = false;
-      const matches = url => url.origin === target.origin && url.pathname === '/v1/web/calendar/attendance';
+      const endpoints = unsignedRecoveryEndpoints(actionTarget, config, step);
+      const matches = url => url.origin === target.origin
+        && endpoints.some(value => value.urlPath === url.pathname);
       const freeze = async route => {
-        if (route.request().method() === 'POST') { lateRequest = true; await route.abort('blockedbyclient'); }
+        const request = route.request(), url = new URL(request.url());
+        if (endpoints.some(value => value.urlPath === url.pathname && value.methods.includes(request.method()))) {
+          lateRequest = true; await route.abort('blockedbyclient');
+        }
         else await route.fallback();
       };
       await page.route(matches, freeze);
@@ -320,7 +325,8 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
         const matches = url => url.origin === target.origin && step.rejectionEvidence.some(value => value.urlPath === url.pathname);
         let lateReplay = false;
         const freeze = async route => {
-          if (step.rejectionEvidence.some(value => value.methods.includes(route.request().method()))) {
+          const request = route.request(), url = new URL(request.url());
+          if (step.rejectionEvidence.some(value => value.urlPath === url.pathname && value.methods.includes(request.method()))) {
             lateReplay = true; await route.abort('blockedbyclient');
           }
           else await route.fallback();

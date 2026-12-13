@@ -343,7 +343,7 @@ test('native CF-before-submit form waits in the same document, ignores navigatio
   // continue to the older fulfillment route instead of resolving .example.
   const retained = new Proxy(page, { get(object, key) {
     if (key === 'route') return (match, handler) => page.route(match, route => handler({
-      request: () => route.request(), abort: value => route.abort(value), continue: () => route.fallback(),
+      request: () => route.request(), abort: value => route.abort(value), fallback: () => route.fallback(),
     }));
     const value = Reflect.get(object, key); return typeof value === 'function' ? value.bind(object) : value;
   } });

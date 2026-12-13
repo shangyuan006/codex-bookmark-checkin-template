@@ -285,7 +285,7 @@ test('offline frozen native recovery blocks delayed site replay on a renamed end
   // Continue through the offline backend instead of the real network. The
   // production guard still decides whether to abort before that backend runs.
   const guardedPage = { route: (match, handler) => page.route(match, route => handler({
-    request: () => route.request(), abort: code => route.abort(code), continue: () => route.fallback(),
+    request: () => route.request(), abort: code => route.abort(code), fallback: () => route.fallback(),
   })) };
   await guardPageSubmissions(guardedPage, { ...target, submissionPaths: [recovery.checkinPath] }, scope, { readOnly: () => frozen });
   const watcher = watchNativeCheckinSubmissions(page, origin, recovery);

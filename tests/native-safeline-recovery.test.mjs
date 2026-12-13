@@ -141,7 +141,7 @@ test('offline Edge confirms the result after SafeLine while retaining pending su
       // Continue through the lower-priority fixture route instead of issuing
       // real network requests when the production guard allows a read.
       await guardPageSubmissions({ route: (match, handler) => page.route(match, route => handler({
-        request: () => route.request(), abort: code => route.abort(code), continue: () => route.fallback(),
+        request: () => route.request(), abort: code => route.abort(code), fallback: () => route.fallback(),
       })) }, target, scope, { readOnly: true });
       await page.goto(origin + '/');
       const deadline = Date.now() + 8000;

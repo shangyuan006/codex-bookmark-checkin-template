@@ -312,9 +312,11 @@ for (const scenario of ['success', 'rejected_then_success', 'same_image', 'unkno
   });
 }
 
-for (const scenario of ['new', 'recover', 'unbound', 'active_widget']) {
+for (const scenario of ['new', 'recover', 'unbound', 'active_widget', 'configured_recover', 'late_configured', 'other_method']) {
   test(`PigGo native retained-page continuation: ${scenario}`, { skip: !browserFixtures }, async t => {
     const context = await browserContext(t), { config } = await fixture(t); let checked = false, posts = 0;
+    const configured = ['configured_recover', 'late_configured', 'other_method'].includes(scenario);
+    const submissionPath = configured ? '/custom/attendance' : '/v1/web/calendar/attendance';
     const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
     config.samePageManualCheckinRules = { [origin]: { browserMode: 'native', expectedPath: '/calendar',
       sequentialActionType: 'daily_checkin', widgetSelector: '.site-cap', responseSelector: 'input[name=cf-turnstile-response]',
@@ -323,6 +325,10 @@ for (const scenario of ['new', 'recover', 'unbound', 'active_widget']) {
       dailyCheckin: true, actionTexts: ['签到'], actionTags: ['BUTTON'], acceptGenericCheckinState: false,
       completedControl: { selector: 'button', textPattern: '^已签到$' },
       dailyUnsignedControl: { selector: 'button', textPattern: '^签到$' } }] } };
+    if (configured) config.sequentialActionRules[origin].steps[0].rejectionEvidence = [
+      { urlPath: submissionPath, methods: ['POST'], statuses: [422], rejectedAny: [{ path: 'msg', equals: 'rejected' }] },
+      { urlPath: '/another/attendance', methods: ['PUT'], statuses: [422], rejectedAny: [{ path: 'msg', equals: 'rejected' }] },
+    ];
     await context.route('**/*', async route => {
       const r = route.request(), u = new URL(r.url());
       if (r.method() === 'POST') { posts++; checked = true; return route.fulfill({ json: {} }); }
@@ -333,7 +339,7 @@ for (const scenario of ['new', 'recover', 'unbound', 'active_widget']) {
         <p>${'已登录日历页面。'.repeat(20)}</p><button>${checked ? '已签到' : '签到'}</button>
         ${scenario === 'active_widget' ? '<div class="site-cap">请验证</div>' : ''}
         <script>fetch('/v1/web/me');fetch('/v1/web/calendar');document.querySelector('button').onclick=async()=>{
-          await fetch('/v1/web/calendar/attendance',{method:'POST'});document.querySelector('button').textContent='已签到';};</script>` });
+          await fetch('${submissionPath}',{method:'POST'});document.querySelector('button').textContent='已签到';};</script>` });
     });
     if (scenario !== 'new') {
       const prior = createSubmissionScope(config.submissionJournalPath, target, config, { now: () => new Date(Date.now() - 5000) });
@@ -341,16 +347,25 @@ for (const scenario of ['new', 'recover', 'unbound', 'active_widget']) {
     }
     const page = await context.newPage(); await page.goto(origin + '/calendar');
     const result = await continueNativeSamePage(page, { origin }, config, { waitMs: 1000,
-      dismiss: async () => {}, delay: async ms => page.waitForTimeout(Math.min(ms, 100)),
+      dismiss: async () => {}, delay: async ms => {
+        if (ms === 2000 && ['late_configured', 'other_method'].includes(scenario)) {
+          const method = scenario === 'late_configured' ? 'POST' : 'PUT';
+          const sent = await page.evaluate(async ({ endpoint, method }) => fetch(endpoint, { method }).then(() => true, () => false),
+            { endpoint: origin + submissionPath, method });
+          assert.equal(sent, method === 'PUT', 'freeze must bind each method to its own configured path');
+        }
+        await page.waitForTimeout(Math.min(ms, 100));
+      },
       clickAction: async (page, step, allowed, reserve) => {
         await reserve();
-        await page.route(origin + '/v1/web/calendar/attendance', route => {
+        await page.route(origin + submissionPath, route => {
           posts++; checked = true; return route.fulfill({ json: {} });
         });
         await page.getByRole('button', { name: '签到', exact: true }).click(); return { clicked: true };
       } });
-    assert.equal(posts, ['new', 'recover'].includes(scenario) ? 1 : 0, JSON.stringify(result));
-    assert.equal(['signed', 'already_signed'].includes(result.status), ['new', 'recover'].includes(scenario));
+    const completed = ['new', 'recover', 'configured_recover', 'other_method'].includes(scenario);
+    assert.equal(posts, completed ? 1 : 0, JSON.stringify(result));
+    assert.equal(['signed', 'already_signed'].includes(result.status), completed);
     if (scenario === 'recover') {
       const entries = (await readSubmissionJournal(config.submissionJournalPath)).entries;
       assert.deepEqual(entries.map(e => e.state), ['intent', 'confirmed']);
