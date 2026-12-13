@@ -5,6 +5,7 @@ import { readBookmarkPlanWithBackup } from "./bookmarks.mjs";
 import { discoverInstalledBrowsers, normalizeBrowserChoice } from "./browser-platform.mjs";
 import { atomicWriteJson, ensurePrivateDirectory } from "./security.mjs";
 import { assertRuntimeConfig, validateRuntimePaths } from './runtime-config.mjs';
+import { recordConfigGeneration } from './config-source-state.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -134,6 +135,9 @@ assertRuntimeConfig(config, { strictUnknown: true });
 await validateRuntimePaths(config, root);
 for (const directory of ["data", "logs", "tmp", "outputs"]) await ensurePrivateDirectory(path.join(root, directory));
 await atomicWriteJson(path.join(root, "config", "config.json"), config);
+await recordConfigGeneration(root, { answersPath, builtInRules: answers.useBuiltInSiteRules !== false,
+  documents: { 'config/defaults.json': defaults, 'setup/answers.json': answers,
+    'config/site-rules.public.json': publicRules, 'config/config.local.json': localRules } });
 console.log(JSON.stringify({
   configured: true,
   browser: selected.browser.id,

@@ -22,7 +22,7 @@ async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nov19-repairs-'));
   t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }));
   await fs.mkdir(path.join(root, 'config')); await fs.mkdir(path.join(root, 'logs')); await fs.mkdir(path.join(root, 'tmp'));
-  const config = { automationUserDataDir: path.join(root, 'profile') };
+  const config = { automationUserDataDir: path.join(root, 'data/profile') };
   await fs.writeFile(path.join(root, 'config/config.json'), JSON.stringify(config));
   return { root, config, journal: path.join(root, 'journal.json') };
 }

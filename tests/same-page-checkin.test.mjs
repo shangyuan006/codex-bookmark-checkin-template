@@ -79,6 +79,31 @@ test("a close request wins over ready controls", async () => {
   assert.equal(s.clicks, 0);
 });
 
+test('a changed reward account stops before an expired observation budget can erase the cause', async () => {
+  let expired = false;
+  const changed = { status: 'login_required', failureCode: 'reward_account_changed', reason: '当前账号已变化，停止签到接续' };
+  const s = session({ shouldClose: async () => expired,
+    readState: async () => { expired = true; return changed; },
+    readSubmissionDiagnostics: async () => ({ submissionResponseStatus: 403, submissionResponseCount: 1, intentReserved: false }),
+    readReady: async () => assert.fail('do not inspect another account'),
+    submit: async () => assert.fail('do not submit another account') });
+  const result = await continueCheckinOnSamePage(s.options);
+  assert.equal(result.status, 'login_required'); assert.equal(result.failureCode, changed.failureCode);
+  assert.equal(result.submissionAttempted, false);
+});
+
+test('a changed reward account found before dispatch returns its cause without reserving or retrying', async () => {
+  let attempts = 0;
+  const s = session({ readReady: async () => ({ responseReady: true, buttonReady: true }),
+    readSubmissionDiagnostics: async () => ({ intentReserved: false, submissionRequestObserved: false }),
+    submit: async () => { attempts++; return { clicked: false, intentReserved: false,
+      stopResult: { status: 'login_required', failureCode: 'reward_account_changed', reason: '当前账号已变化，停止签到接续' } }; } });
+  const result = await continueCheckinOnSamePage(s.options);
+  assert.equal(result.status, 'login_required'); assert.equal(result.failureCode, 'reward_account_changed');
+  assert.equal(result.submissionAttempted, false); assert.equal(attempts, 1);
+  assert.equal(result.firstSubmissionFailure, undefined);
+});
+
 test("expiry before intent is reserved can wait for a fresh response without reporting a submission", async () => {
   let ready = true;
   const s = session({ readReady: async () => ({ responseReady: ready, buttonReady: true }),

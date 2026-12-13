@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +8,7 @@ import { assertBookmarkNavigation } from "./security.mjs";
 
 const sourceDirectory = path.dirname(fileURLToPath(import.meta.url));
 const rootDirectory = path.dirname(sourceDirectory);
-const config = JSON.parse(await fs.readFile(path.join(rootDirectory, "config", "config.json"), "utf8"));
+const config = await loadRuntimeConfig(rootDirectory);
 const requestedUrl = process.argv[2];
 if (!requestedUrl) throw new Error("用法: node src/search-site-checkin.mjs <url>");
 

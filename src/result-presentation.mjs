@@ -65,7 +65,13 @@ export function submissionProtectionCause(result) {
       return causes.same_page_aliyun_verification_required;
     }
   }
-  if (readiness?.widgetPresent && provider === 'cloudflare') return 'Cloudflare 验证尚未通过，等待原页面验证及站点回调';
+  if (readiness?.widgetPresent && provider === 'cloudflare') {
+    if (stage === 'passed') return 'Cloudflare 验证显示通过，等待站点提交及服务端确认签到';
+    if (stage === 'rejected') return 'Cloudflare 验证显示失败，尚未确认签到完成';
+    if (stage === 'expired') return 'Cloudflare 验证已过期，尚未确认签到完成';
+    if (stage === 'checking') return 'Cloudflare 正在验证，等待原页面回调';
+    return 'Cloudflare 验证尚未通过，等待原页面验证及站点回调';
+  }
   if (readiness?.widgetPresent && ['unknown', 'mixed'].includes(provider)) return '当前验证类型尚未确定，保留原页面等待处理';
   const events = sanitizeManualSessionDiagnostics(result.sessionDiagnostics)?.events ?? [];
   const rejection = events.findLast(event => ['submission', 'verification_recovery'].includes(event.kind)
@@ -73,7 +79,7 @@ export function submissionProtectionCause(result) {
   const publicError = events.findLast(event => event.provider === 'cloudflare' && event.publicErrorCodes?.length);
   const inspection = events.findLast(event => /^same_page_(?:inspection_failed|readiness_failed)$/.test(event.failureCode ?? ''));
   const history = [rejection ? `此前签到接口返回 HTTP ${rejection.submissionResponseStatus}` : '',
-    publicError ? `此前 Cloudflare 验证报错 ${publicError.publicErrorCodes.join('、')}` : '',
+    publicError ? `此前控制台记录 Cloudflare 错误码 ${publicError.publicErrorCodes.join('、')}` : '',
     inspection ? '后续页面状态读取失败' : ''].filter(Boolean);
   if (history.length) return `${history.join('；')}；${readiness?.widgetPresent === false ? '当前未显示验证组件，' : ''}尚未确认签到完成，继续只读核验`;
   return causes[observed?.failureCode] ?? causes[observed?.oauthStage] ?? causes[observed?.status] ?? '';

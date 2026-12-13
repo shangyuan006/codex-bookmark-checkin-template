@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -176,7 +177,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === sourcePath) {
   const args = process.argv.slice(2), planOnly = args.includes("--plan");
   const sessionIndex = args.indexOf("--session-id"), sessionId = sessionIndex >= 0 ? args.splice(sessionIndex, 2)[1] : null;
   const handoff = await loadAttentionHandoff(root, args.filter(arg => arg !== "--plan"));
-  const config = JSON.parse(await fs.readFile(path.join(root, "config/config.json"), "utf8"));
+  const config = await loadRuntimeConfig(root);
   const item = selectSamePageManualTarget(handoff, config);
   if (planOnly) process.stdout.write(JSON.stringify({ origin: item?.origin ?? null }));
   else {

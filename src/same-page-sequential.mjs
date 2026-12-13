@@ -12,6 +12,7 @@ import { unsignedRecoveryPolicy } from './unsigned-recovery.mjs';
 import { resumeConfiguredIdleUnlock } from './idle-unlock.mjs';
 import { resumeConfiguredRetainedLogin } from './retained-credential-login.mjs';
 import { recoverVerificationLoad } from './verification-load-recovery.mjs';
+import { recoverVerificationSession } from './verification-session-recovery.mjs';
 
 export function samePageSequentialStep(target, config, rule) {
   if (!rule.sequentialActionType) return null;
@@ -54,8 +55,8 @@ async function readSamePageUnsignedEvidence(page, target, config, step, readEvid
     observedOrigin: new URL(url).origin });
 }
 
-// Attaches to the logged-in document. This runner must never navigate, reload,
-// close the page, or install an abort route over a site's pending captcha replay.
+// Retains the logged-in document except for explicit reviewed GET preparation
+// before an action. Observers never navigate or interrupt a pending site replay.
 export async function continueNativeSamePage(page, target, config, { readOnly = false, continuationOnly = false,
   deferCalendarProbe = false,
   nativeDebugPort,
@@ -92,18 +93,31 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
   // probe. Neither this hint nor a previous negative result permits a click.
   const deferredProbe = calendarEnabled && readOnly && continuationOnly && deferCalendarProbe && retainedFingerprint;
   let calendar = calendarEnabled && !deferredProbe ? await readCalendar() : null;
+  const recovery = calendar?.status === 'not_signed' ? await recoverVerificationSession(page, actionTarget, config, {
+    allowed: !readOnly && !continuationOnly, scope, calendar, readReady: readSubmissionReady, readCalendar,
+  }) : null;
+  const verificationSessionRecovery = recovery && { attempted: recovery.attempted, recovered: recovery.recovered, outcome: recovery.outcome };
+  if (recovery?.calendar) calendar = recovery.calendar;
   const rewardsEnabled = step.statusCheck?.reader === 'page_daily_rewards';
   const readRewards = () => readSequentialStatus(page.request, step.statusCheck, { page, target: actionTarget, config });
   let rewards = rewardsEnabled ? await readRewards() : null;
+  const rewardStopResult = fresh => fresh.accountFingerprint && fresh.accountFingerprint !== rewards.accountFingerprint
+    ? { status: 'login_required', failureCode: 'reward_account_changed', reason: '当前账号已变化，停止签到接续' }
+    : fresh.status === 'already_signed' && fresh.accountFingerprint === rewards.accountFingerprint
+      || fresh.status === 'login_required' ? fresh : null;
   const calendarResult = async observed => {
     await scope.observe(observed);
     return samePageSequentialResult({ ...reconcileSubmissionResult(observed, await scope.allPending(), actionTarget, config),
       ...(calendarProbe ? { calendarProbe } : {}),
+      ...(verificationSessionRecovery ? { verificationSessionRecovery } : {}),
       ...(retainedLoginDiagnostics ? { retainedLoginDiagnostics } : {}),
       ...(idleUnlockDiagnostics ? { idleUnlockDiagnostics } : {}) }, target, config, step);
   };
   if (rewardsEnabled && (rewards?.status === 'already_signed' || rewards?.status === 'login_required'
     || !rewards?.accountFingerprint)) return calendarResult(rewards);
+  if (recovery?.attempted && !recovery.recovered) return calendarResult({ status: 'needs_attention',
+    failureCode: 'verification_session_reload_unconfirmed', retryable: false,
+    reason: '已尝试一次恢复验证页面，但账号或当日状态尚未重新确认，未提交签到' });
   if (calendarEnabled && !deferredProbe && calendar?.status !== 'not_signed') {
     if (!['signed', 'already_signed'].includes(calendar?.status)) {
       const location = await readSamePageLocationState(page, target, rule);
@@ -190,11 +204,8 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
         if (rewardsEnabled) {
           if (now() >= nextRewardsRead || observation.done) {
             const fresh = await readRewards(); nextRewardsRead = now() + 1500;
-            if (fresh.accountFingerprint && fresh.accountFingerprint !== rewards.accountFingerprint) {
-              return { status: 'login_required', failureCode: 'reward_account_changed', reason: '当前账号已变化，停止签到接续' };
-            }
-            if (fresh.status === 'already_signed' && fresh.accountFingerprint === rewards.accountFingerprint) return fresh;
-            if (fresh.status === 'login_required') return fresh;
+            const stop = rewardStopResult(fresh);
+            if (stop) return stop;
           }
           return observation.done ? { status: 'unconfirmed' } : observation.state;
         }
@@ -214,6 +225,7 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
         }
         if (rule.authenticatedActionFallback && !rewards?.accountFingerprint) readiness.authenticatedActionReady = false;
         verification.observeReadiness(readiness);
+        verification.observeSubmission(watcher.diagnostics());
         recoveryWait.observe(readiness, watcher.diagnostics(), verification.diagnostics());
         const provider = readiness.verificationProvider ?? rule.verificationProvider ?? 'cloudflare';
         const challengeDocument = challengeRuleKey && typeof page.evaluate === 'function' && { ruleKey: challengeRuleKey,
@@ -233,17 +245,20 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
             return { ...readiness, buttonReady: false };
           }
           challengeProbes++;
-          const outcome = await advanceChallenge(page, target.origin, challengeDocument ? {
-            beforeClick: async () => {
-              if (page.url() !== step.url) return false;
-              const fresh = await readSubmissionReady();
-              if (fresh.verificationProvider !== 'cloudflare' || !fresh.widgetPresent || fresh.responseReady
-                || await page.evaluate(() => performance.timeOrigin) !== challengeDocument.documentStartedAt) return false;
-              return scope.reserveNativeChallengeClick(challengeDocument);
-            },
-          } : {});
-          challengeClick = { clicked: outcome?.clicked === true,
-            outcome: /^[a-z_]{1,80}$/.test(outcome?.outcome ?? '') ? outcome.outcome : 'unknown' };
+          verification.beginClickAttempt();
+          const outcome = await advanceChallenge(page, target.origin, {
+            onProgress: value => verification.observeClickProgress(value),
+            ...(challengeDocument ? {
+              beforeClick: async () => {
+                if (page.url() !== step.url) return false;
+                const fresh = await readSubmissionReady();
+                if (fresh.verificationProvider !== 'cloudflare' || !fresh.widgetPresent || fresh.responseReady
+                  || await page.evaluate(() => performance.timeOrigin) !== challengeDocument.documentStartedAt) return false;
+                return scope.reserveNativeChallengeClick(challengeDocument);
+              },
+            } : {}),
+          });
+          challengeClick = verification.finishClickAttempt(outcome);
           // A rendered host can precede its iframe. Reacquire transiently
           // missing/loading controls within one bounded attempt; click once.
           challengeAttempted = challengeClick.clicked || !new Set(['challenge_not_found', 'challenge_loading',
@@ -256,22 +271,29 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
       submit: async () => {
         if (readOnly || !retryPrepared && !unsignedRecoveryReserved && (await scope.pending()).length) return { clicked: false, intentReserved: true };
         if (!samePageMaySubmit(await readSubmissionReady(), rule)) return false;
-        const clicked = await clickAction(page, step, target.allowedOrigins ?? [target.origin], async () => {
-          if (rewardsEnabled) {
-            const fresh = await readRewards();
-            if (fresh.status === 'already_signed' || fresh.status === 'login_required'
-              || fresh.accountFingerprint !== rewards.accountFingerprint
-              || !samePageMaySubmit(await readSubmissionReady(), rule)) throw new Error('Reward account or action readiness changed');
-          }
-          if (continuedCycle && !retryPrepared) {
-            const unsigned = await readSamePageUnsignedEvidence(page, actionTarget, config, step, readEvidence);
-            if (!unsigned) throw new Error('Current daily unsigned state changed before submission');
-            await scope.prepareNewCycleAfterVerifiedReadiness(unsigned);
-          }
-          await scope.begin({ accountFingerprint: calendar?.accountFingerprint ?? rewards?.accountFingerprint }); intentReserved = true;
-          if (challengeRuleKey) await scope.bindNativeChallengeDocument({ ruleKey: challengeRuleKey,
-            documentStartedAt: await page.evaluate(() => performance.timeOrigin) });
-        }, { onProgress: value => { actionDiagnostics = value; } });
+        let stopResult, clicked;
+        try {
+          clicked = await clickAction(page, step, target.allowedOrigins ?? [target.origin], async () => {
+            if (rewardsEnabled) {
+              const fresh = await readRewards();
+              stopResult = rewardStopResult(fresh);
+              if (stopResult || fresh.accountFingerprint !== rewards.accountFingerprint
+                || !samePageMaySubmit(await readSubmissionReady(), rule)) throw new Error('Reward account or action readiness changed');
+            }
+            if (continuedCycle && !retryPrepared) {
+              const unsigned = await readSamePageUnsignedEvidence(page, actionTarget, config, step, readEvidence);
+              if (!unsigned) throw new Error('Current daily unsigned state changed before submission');
+              await scope.prepareNewCycleAfterVerifiedReadiness(unsigned);
+            }
+            await scope.begin({ accountFingerprint: calendar?.accountFingerprint ?? rewards?.accountFingerprint }); intentReserved = true;
+            if (challengeRuleKey) await scope.bindNativeChallengeDocument({ ruleKey: challengeRuleKey,
+              documentStartedAt: await page.evaluate(() => performance.timeOrigin) });
+          }, { onProgress: value => { actionDiagnostics = value; } });
+        }
+        catch (error) {
+          if (!stopResult) throw error;
+          return { clicked: false, intentReserved, stopResult };
+        }
         retryPrepared = false;
         unsignedRecoveryReserved = false;
         return { clicked: clicked.clicked, intentReserved };
@@ -322,15 +344,19 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
           watcher = watchConfiguredSequentialResponses(page, step, target.origin);
         }
       },
-      readSubmissionDiagnostics: async () => ({ ...watcher.diagnostics(),
-        ...(submissionGuard ? { submissionGuard: submissionGuard.diagnostics() } : {}),
-        intentReserved: intentReserved || partitionSubmissions(await scope.pending(), actionTarget, config).current.length > 0,
-        ...(actionDiagnostics ? { action: actionDiagnostics } : {}),
-        verification: { ...verification.diagnostics(), probeCount: challengeProbes,
-          ...recoveryWait.diagnostics(),
-          ...(verificationLoadRecovery ? { loadRetryCount: Number(verificationLoadRecovery.attempted) } : {}),
-          ...(challengeClick ? { click: challengeClick } : {}) },
-        verificationRetryCount: Number(verificationRetried) }),
+      readSubmissionDiagnostics: async () => {
+        const submission = watcher.diagnostics();
+        verification.observeSubmission(submission);
+        return { ...submission,
+          ...(submissionGuard ? { submissionGuard: submissionGuard.diagnostics() } : {}),
+          intentReserved: intentReserved || partitionSubmissions(await scope.pending(), actionTarget, config).current.length > 0,
+          ...(actionDiagnostics ? { action: actionDiagnostics } : {}),
+          verification: { ...verification.diagnostics(), probeCount: challengeProbes,
+            ...recoveryWait.diagnostics(),
+            ...(verificationLoadRecovery ? { loadRetryCount: Number(verificationLoadRecovery.attempted) } : {}),
+            ...(challengeClick ? { click: challengeClick } : {}) },
+          verificationRetryCount: Number(verificationRetried) };
+      },
       onStage: async value => { progress = value; },
     });
     // A page completion or a newly observed write response always gets a fresh
@@ -346,7 +372,8 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
         failureCode: 'piggo_calendar_unconfirmed', reason: '页面文字已变化，但当日日历接口尚未确认签到完成' };
     }
     const complete = ['signed', 'already_signed'].includes(result.status);
-    if (!complete && progress.readiness?.pageStatus === 'login_required') result = { ...result,
+    if (!complete && result.failureCode === 'reward_account_changed') result = { ...result, status: 'login_required' };
+    else if (!complete && progress.readiness?.pageStatus === 'login_required') result = { ...result,
       status: 'login_required', failureCode: 'same_page_login_required', reason: '原签到标签已返回登录表单，需要恢复登录' };
     else if (!complete && progress.readiness?.verificationLoadFailed) result = { ...result,
       failureCode: 'verification_load_failed', reason: '真人验证组件加载失败或超时，保留原页面等待处理' };
@@ -365,6 +392,7 @@ export async function continueNativeSamePage(page, target, config, { readOnly = 
       actionAttempted: currentCycleSubmissionAttempted, submissionAttempted: currentCycleSubmissionAttempted,
       currentCycleSubmissionAttempted, samePageStage: progress.stage, readiness: progress.readiness,
       ...(calendarProbe ? { calendarProbe } : {}),
+      ...(verificationSessionRecovery ? { verificationSessionRecovery } : {}),
       ...(idleUnlockDiagnostics ? { idleUnlockDiagnostics } : {}),
       ...(retainedLoginDiagnostics ? { retainedLoginDiagnostics } : {}),
       ...(verificationRecoveryDiagnostics ? { verificationRecoveryDiagnostics } : {}),

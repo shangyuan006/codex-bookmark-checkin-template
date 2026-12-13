@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readBookmarkPlan, readBookmarkPlanWithBackup } from '../src/bookmarks.mjs';
@@ -180,6 +181,8 @@ test('a later scoped retry cannot remove another account from daily history',()=
 async function releaseFixture(t) {
   const root=await fixture(t);const base=path.join(root,'base');const next=path.join(root,'next');
   for(const dir of [base,next])await fs.mkdir(path.join(dir,'src'),{recursive:true});
+  await fs.mkdir(path.join(base,'config'));
+  await fs.writeFile(path.join(base,'config/config.json'),JSON.stringify({runMutexName:`Local\\CheckinReleaseFixture-${randomUUID()}`}));
   await fs.writeFile(path.join(base,'src/example.mjs'),'old code\n');await fs.writeFile(path.join(next,'src/example.mjs'),'new code\n');await fs.writeFile(path.join(next,'src/added.mjs'),'new module\n');
   const bundle=path.join(root,'bundle');await createReleaseBundle(base,next,['src/example.mjs','src/added.mjs'],bundle);
   return {root,base,next,bundle};

@@ -246,7 +246,9 @@ function Get-Process {param($Id,$ErrorAction)
     assert.deepEqual(JSON.parse(result.stdout), { closed: false, retained: true });
   });
 
-test('offline Edge resumes GitHub login after an actual hCaptcha overlay clears', async t => {
+test('offline Edge resumes GitHub login after an actual hCaptcha overlay clears', {
+  skip: process.env.CHECKIN_BROWSER_FIXTURES !== '1', timeout: 30000,
+}, async t => {
   let browser;
   try { browser = await chromium.launch({ channel: 'msedge', headless: true }); }
   catch { t.skip('Edge runtime unavailable'); return; }

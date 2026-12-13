@@ -9,6 +9,7 @@ import { createSubmissionScope, readSubmissionJournal, reconcileSubmissionResult
 import { checkinCycle } from '../src/checkin-cycle.mjs';
 import { resultDisplayReason } from '../src/result-presentation.mjs';
 import { continueNativeSamePage } from '../src/same-page-sequential.mjs';
+import { validateRuntimeConfig } from '../src/runtime-config.mjs';
 
 const origin = 'https://retained.example', target = { origin, actionType: 'daily_checkin', allowedOrigins: [origin] };
 const rule = { enabled: true, kind: 'password_form', loginPath: '/login', returnPath: '/calendar',
@@ -22,12 +23,62 @@ const browserFixtures = process.env.CHECKIN_BROWSER_FIXTURES === '1';
 test('retained credential login requires a private exact rule and the configured return page', () => {
   assert.equal(configuredRetainedLoginRule(target, {}), null);
   assert.equal(configuredRetainedLoginRule(target, configuration()).loginPath, '/login');
+  const landing = configuration(); landing.retainedLoginRules[origin].postLoginPath = '/';
+  Object.assign(landing.samePageManualCheckinRules[origin], {
+    widgetSelector: '.challenge', responseSelector: 'input.response', actionName: 'Check in',
+  });
+  assert.deepEqual(validateRuntimeConfig(landing, { strictUnknown: true }), { ok: true, issues: [] });
   for (const change of [{ kind: 'unknown' }, { password: credential.password }, { loginPath: '//other.example' },
-    { sessionPath: '/session?token=1' }, { returnPath: '/other' }, { challengeSelector: '' }]) {
+    { sessionPath: '/session?token=1' }, { returnPath: '/other' }, { challengeSelector: '' },
+    ...['/login', '/calendar', '//other.example', '/home?x=1', '/home#x', '/x/../'].map(postLoginPath => ({ postLoginPath }))]) {
     const config = configuration(); Object.assign(config.retainedLoginRules[origin], change);
     assert.throws(() => configuredRetainedLoginRule(target, config));
   }
 });
+
+for (const scenario of ['success', 'missing_home_proof', 'missing_calendar_proof', 'wrong_account', 'challenge', 'no_opt_in', 'other_route']) {
+  test(`retained login follows only the reviewed authenticated landing page: ${scenario}`, { skip: !browserFixtures }, async t => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'retained-home-'));
+    const browser = await chromium.launch({ channel: 'msedge', headless: true });
+    t.after(async () => { await browser.close(); await fs.rm(directory, { recursive: true, force: true }); });
+    const page = await browser.newPage(); let logins = 0, calendarVisits = 0, accountReads = 0, checkins = 0;
+    const config = { ...configuration(), automationUserDataDir: path.join(directory, 'profile'),
+      submissionJournalPath: path.join(directory, 'journal.json') };
+    if (scenario !== 'no_opt_in') config.retainedLoginRules[origin].postLoginPath = '/';
+    await createSubmissionScope(config.submissionJournalPath, target, config).begin();
+    const journalBefore = await fs.readFile(config.submissionJournalPath, 'utf8');
+    await page.route('**/*', async route => {
+      const request = route.request(), url = new URL(request.url());
+      assert.equal(url.origin, origin);
+      if (request.method() === 'POST') {
+        if (url.pathname === '/login-proof') logins++; else checkins++;
+        return route.fulfill({ json: { ok: true } });
+      }
+      if (url.pathname === '/v1/web/me') {
+        accountReads++;
+        return route.fulfill({ json: { code: 0, data: { user: { id: 7,
+          username: scenario === 'wrong_account' ? 'different-user' : credential.username } } } });
+      }
+      if (url.pathname === '/calendar') calendarVisits++;
+      const session = url.pathname === '/calendar' ? scenario !== 'missing_calendar_proof' : scenario !== 'missing_home_proof';
+      return route.fulfill({ contentType: 'text/html', body: url.pathname === '/login'
+        ? `<form><input name="username"><input type="password"><button>Log in</button></form><script>
+          document.querySelector('form').onsubmit=async e=>{e.preventDefault();await fetch('/login-proof',{method:'POST'});
+          location.assign('${scenario === 'other_route' ? '/other' : '/'}');};</script>`
+        : `<h1>Authenticated fixture</h1>${session ? '<script>fetch("/v1/web/me")</script>' : ''}
+          ${scenario === 'challenge' && url.pathname === '/' ? '<div class="challenge">Verify</div>' : ''}` });
+    });
+    await page.goto(origin + '/login');
+    const result = await loginRetainedPage(page, target, config, credential);
+    assert.equal(result.outcome, scenario === 'success' ? 'logged_in' : scenario === 'wrong_account' ? 'account_mismatch' : 'login_unconfirmed');
+    assert.equal(logins, 1); assert.equal(checkins, 0);
+    assert.equal(calendarVisits, ['success', 'missing_calendar_proof'].includes(scenario) ? 1 : 0);
+    if (scenario === 'success') assert.equal(accountReads, 2);
+    assert.equal(await fs.readFile(config.submissionJournalPath, 'utf8'), journalBefore);
+    assert.equal(page.listenerCount('response'), 0);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-user|different-user/);
+  });
+}
 
 for (const scenario of ['success', 'rejected', 'wrong_account', 'navigation_only', 'challenge', 'missing_credential', 'read_only', 'cross_origin_form']) {
   test(`retained credential login: ${scenario}`, { skip: !browserFixtures }, async t => {

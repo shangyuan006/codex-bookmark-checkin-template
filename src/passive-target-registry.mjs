@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson } from './security.mjs';
+import { readLoopbackCdpTargets } from './native-cdp.mjs';
 
 const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const targetIdValid = value => /^[a-f0-9]{32}$/i.test(value ?? '');
@@ -57,11 +58,7 @@ export async function registerPassiveTarget(context, retainedPage, passivePage, 
     const probe = (await passive.send('Target.getTargetInfo')).targetInfo;
     if (!targetIdValid(parent?.targetId) || !targetIdValid(probe?.targetId)
       || parent.targetId === probe.targetId || parent.browserContextId !== probe.browserContextId) return noop;
-    const response = await fetchImpl(`http://127.0.0.1:${state.nativeDebugPort}/json/list`, {
-      redirect: 'error', signal: AbortSignal.timeout(2000),
-    });
-    if (!response.ok) return noop;
-    const tabs = await response.json();
+    const tabs = await readLoopbackCdpTargets(state.nativeDebugPort, { fetchImpl, timeoutMs: 2000, attemptTimeoutMs: 1000 });
     if (!Array.isArray(tabs) || tabs.length > 1000
       || tabs.filter(t => t.type === 'page' && t.id === parent.targetId && t.url === retainedPage.url()).length !== 1
       || tabs.filter(t => t.type === 'page' && t.id === probe.targetId && t.url === 'about:blank').length !== 1) return noop;

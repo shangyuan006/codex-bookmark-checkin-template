@@ -1,10 +1,11 @@
 import { sanitizeSubmissionDiagnostics, sanitizeSequentialClickDiagnostics } from './sequential-click-diagnostics.mjs';
 import { createHash } from 'node:crypto';
+import { sanitizeChallengeClick, sanitizeVerificationError, sanitizeVerificationPostClick } from './challenge-click-diagnostics.mjs';
 
 const kinds = new Set(['observation', 'submission', 'verification', 'verification_recovery', 'completion']);
 const states = new Set(['signed', 'already_signed', 'not_signed', 'ready', 'unconfirmed', 'needs_attention',
   'login_required', 'interactive_challenge', 'managed_challenge', 'managed_challenge_timeout', 'deferred', 'error', 'not_available']);
-const stages = new Set(['absent', 'awaiting_trigger', 'awaiting_drag', 'checking', 'rejected', 'passed', 'visible_unknown']);
+const stages = new Set(['absent', 'awaiting_trigger', 'awaiting_drag', 'checking', 'rejected', 'expired', 'passed', 'visible_unknown']);
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value))
   ? new Date(value).toISOString() : null;
 
@@ -36,6 +37,12 @@ function snapshot(value) {
     if (codes.length) result.publicErrorCodes = codes;
   }
   if (typeof value.verificationClicked === 'boolean') result.verificationClicked = value.verificationClicked;
+  const verificationClick = sanitizeChallengeClick(value.verificationClick);
+  if (verificationClick) result.verificationClick = verificationClick;
+  const verificationError = sanitizeVerificationError(value.verificationError);
+  if (verificationError) result.verificationError = verificationError;
+  const verificationPostClick = sanitizeVerificationPostClick(value.verificationPostClick);
+  if (verificationPostClick) result.verificationPostClick = verificationPostClick;
   if (value.submissionGuard) {
     const sanitized = sanitizeSubmissionDiagnostics({ submissionGuard: value.submissionGuard });
     if (sanitized?.submissionGuard) result.submissionGuard = sanitized.submissionGuard;
@@ -64,6 +71,11 @@ export function mergeManualSessionDiagnostics(previous, result, now = new Date()
   const append = (kind, data, at = now.toISOString()) => {
     const fixed = snapshot(data);
     if (!fixed) return;
+    if (fixed.verificationPostClick && JSON.stringify(events.findLast(event => event.verificationPostClick)?.verificationPostClick)
+      === JSON.stringify(fixed.verificationPostClick)) return;
+    if (kind === 'verification' && (fixed.verificationClick || fixed.verificationError)
+      && events.some(event => event.kind === kind && event.at === timestamp(at)
+        && JSON.stringify(snapshot(event)) === JSON.stringify(fixed))) return;
     const prior = events.findLast(event => event.kind === kind);
     if (prior && JSON.stringify(snapshot(prior)) === JSON.stringify(fixed)) return;
     events.push({ kind, at: timestamp(at) ?? now.toISOString(), ...fixed });
@@ -81,7 +93,13 @@ export function mergeManualSessionDiagnostics(previous, result, now = new Date()
   for (const item of [recovery?.verification, verification]) {
     if (item?.publicErrorCodes?.length || typeof item?.click?.clicked === 'boolean') append('verification', {
       provider: item.provider, publicErrorCodes: item.publicErrorCodes, verificationClicked: item.click?.clicked,
-    });
+      verificationClick: item.click,
+    }, item.click?.startedAt);
+    if (item?.postClick) append('verification', { provider: item.provider, verificationPostClick: item.postClick });
+    for (const error of item?.errorObservations ?? []) append('verification', {
+      provider: item.provider, verificationError: error,
+    }, Number.isFinite(Date.parse(item.startedAt))
+      ? new Date(Date.parse(item.startedAt) + error.elapsedMs).toISOString() : undefined);
   }
   const verificationStart = Date.parse(verification?.startedAt ?? '');
   if (Number.isFinite(verificationStart)) for (const event of verification.events ?? []) {

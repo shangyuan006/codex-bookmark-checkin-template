@@ -90,7 +90,7 @@ async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'manual-observation-'));
   t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }));
   for (const dir of ['tmp', 'config', 'logs']) await fs.mkdir(path.join(root, dir));
-  const config = { automationUserDataDir: path.join(root, 'profile'), submissionJournalPath: path.join(root, 'journal.json'),
+  const config = { automationUserDataDir: path.join(root, 'data/profile'), submissionJournalPath: path.join(root, 'journal.json'),
     bookmarksPath: path.join(root, 'Bookmarks'), mobileFolderNames: ['Container'], targetFolderNames: ['Daily'],
     nativeChallengePreflight: [{ url: origin + '/', action: { actionTexts: ['Check in'], completedTexts: ['Done'] } }] };
   await fs.writeFile(config.bookmarksPath, JSON.stringify({ roots: { synced: { type: 'folder', name: 'Container', children: [

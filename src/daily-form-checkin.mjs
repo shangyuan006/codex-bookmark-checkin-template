@@ -2,8 +2,9 @@ import { classifyPageText } from './detector.mjs';
 import { assertBookmarkNavigation, safeLogUrl } from './security.mjs';
 import { bindSuccessEvidence, stopAtConfiguredTerminal } from './checkin-evidence.mjs';
 import { beforePageSubmission } from './submission-guard.mjs';
-import { readAfterNavigation } from './page-state-read.mjs';
+import { isNavigationContextLoss, readAfterNavigation } from './page-state-read.mjs';
 import { recoverMissingDailyFormChallenge } from './daily-form-recovery.mjs';
+import { sanitizeChallengeClick } from './challenge-click-diagnostics.mjs';
 import {
   getConfiguredPreCheckinNavigationRule, navigateConfiguredPreCheckinPage,
   inspectConfiguredDailyUnsignedForm, inspectConfiguredFormCompletion, findConfiguredVerifiedFormAction,
@@ -104,8 +105,14 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
     }
     if (rule.terminalPaths?.includes(new URL(page.url()).pathname)) return terminal(new URL(page.url()).pathname);
     if (config.checkinReadOnly === true && new URL(page.url()).pathname !== rule.expectedPath) {
-      return finish({ status: 'needs_attention', failureCode: 'daily_form_readonly_entry_required',
-        reason: '只读核验保留当前页面，尚未取得当日签到表单，未导航或提交', retryable: false });
+      if (config.prepareDailyFormReadiness === true) {
+        navigation = await navigateConfiguredPreCheckinPage(page, target, origin, config, { readOnlyLinksOnly: true });
+        diagnostics.historicalReadinessNavigation = navigation === true;
+      }
+      if (navigation !== true || new URL(page.url()).pathname !== rule.expectedPath) {
+        return finish({ status: 'needs_attention', failureCode: 'daily_form_readonly_entry_required',
+          reason: '只读核验保留当前页面，尚未取得当日签到表单，未导航或提交', retryable: false });
+      }
     }
     if (!config.checkinReadOnly && retainedOnly && new URL(page.url()).pathname !== rule.expectedPath) {
       if (!(rule.terminalMissingControlPaths ?? ['/', '/index.php']).includes(new URL(page.url()).pathname)) {
@@ -130,13 +137,22 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
   const requestedWait = Number(waitMs ?? config.dailyFormWaitMs ?? 30000);
   let deadline = Date.now() + Math.max(0, Math.min(120000, Number.isFinite(requestedWait) ? requestedWait : 30000));
   const retainedFormUrl = page.url();
-  let retainedDocument = await page.evaluateHandle(() => document);
+  let retainedDocument;
   const isRetainedDocument = async () => page.url() === retainedFormUrl
     && await retainedDocument.evaluate(original => original === document).catch(() => false);
+  const changedDocument = () => Object.assign(new Error('Retained daily form document changed'), { code: 'daily_form_page_changed' });
+  // An observation retry must not adopt a new server form at the same URL.
+  const readRetained = async read => {
+    if (!await isRetainedDocument()) throw changedDocument();
+    const value = await read();
+    if (!await isRetainedDocument()) throw changedDocument();
+    return value;
+  };
   let ready = null;
   let nextChallengeAt = 0;
   let challengeStopped = false;
   try {
+    retainedDocument = await page.evaluateHandle(() => document);
     do {
       if (terminalPath()) return terminal(terminalPath());
       assertBookmarkNavigation(page.url(), allowed);
@@ -145,13 +161,13 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
         return finish({ status: 'needs_attention', failureCode: 'daily_form_page_changed',
           reason: '签到表单页面已改变，未重新导航或提交', submissionAttempted: false, retryable: false });
       }
-      const completion = await readAfterNavigation(page, () => inspectConfiguredFormCompletion(page, config));
+      const completion = await readRetained(() => inspectConfiguredFormCompletion(page, config));
       diagnostics.observations++;
       if (completion) return finish({ ...completion, submissionAttempted: diagnostics.submitted });
-      ready = await readAfterNavigation(page, () => inspectConfiguredDailyUnsignedForm(page, target, origin, config));
+      ready = await readRetained(() => inspectConfiguredDailyUnsignedForm(page, target, origin, config));
       diagnostics.readinessObserved ||= !!ready;
       if (ready && config.checkinReadOnly) return finish(ready);
-      const action = ready && await findConfiguredVerifiedFormAction(page, target, origin, config);
+      const action = ready && await readRetained(() => findConfiguredVerifiedFormAction(page, target, origin, config));
       if (action) {
         diagnostics.verificationReady = true;
         // Bind the actual DOM control so a rerender cannot redirect the click
@@ -160,21 +176,23 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
         if (!handle) break;
         try {
           await handle.click({ trial: true, timeout: 5000 });
-          const fresh = await findConfiguredVerifiedFormAction(page, target, origin, config);
+          const fresh = await readRetained(() => findConfiguredVerifiedFormAction(page, target, origin, config));
           const current = fresh && await fresh.elementHandle();
           let same = false;
           try { same = !!current && await handle.evaluate((element, latest) => element === latest, current); }
           finally { await current?.dispose(); }
-          if (!same || !await isRetainedDocument()
-            || !await inspectConfiguredDailyUnsignedForm(page, target, origin, config)) break;
+          if (!await isRetainedDocument()) throw changedDocument();
+          if (!same || !await readRetained(() => inspectConfiguredDailyUnsignedForm(page, target, origin, config))) break;
           await beforePageSubmission(page);
+          if (!await isRetainedDocument()) throw changedDocument();
           diagnostics.submitted = true;
-          await handle.click({ timeout: 10000 });
+          try { await handle.click({ timeout: 10000 }); }
+          catch (error) { if (!isNavigationContextLoss(error)) throw error; }
         } finally { await handle.dispose(); }
         break;
       }
-      const state = await page.evaluate(() => ({ url: location.href, bodyText: String(document.body?.innerText ?? ''),
-        passwordInputs: [...document.querySelectorAll('input[type=password]')].some(e => e.getBoundingClientRect().width > 0) }));
+      const state = await readRetained(() => page.evaluate(() => ({ url: location.href, bodyText: String(document.body?.innerText ?? ''),
+        passwordInputs: [...document.querySelectorAll('input[type=password]')].some(e => e.getBoundingClientRect().width > 0) })));
       const classified = classifyPageText(state);
       if (classified.status === 'login_required' || classified.status === 'deferred') return finish(classified);
       if (!config.checkinReadOnly && rule.dailyUnsignedForm.pendingChallenge === 'turnstile'
@@ -186,6 +204,7 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
         const challenge = await advanceChallenge(page, origin);
         diagnostics.challengeClicks += Number(challenge.clicked === true);
         diagnostics.challengeOutcome = challenge.outcome;
+        diagnostics.challengeClick = sanitizeChallengeClick(challenge);
         challengeStopped = ['challenge_not_unique', 'challenge_frame_not_unique', 'challenge_click_failed',
           'challenge_verification_failed', 'challenge_obstructed'].includes(challenge.outcome);
         nextChallengeAt = Date.now() + 5000;
@@ -236,5 +255,12 @@ export async function runConfiguredDailyFormCheckin(page, target, config, {
       failureCode: ready ? 'cloudflare_verification_unresolved' : 'daily_form_readiness_unconfirmed',
       reason: ready ? '同页等待后验证仍未就绪，未提交签到' : '有限等待内未取得完整的当日表单证据，未提交签到',
       manualBrowserMode: 'native', submissionAttempted: false, retryable: false });
-  } finally { await retainedDocument.dispose(); }
+  } catch (error) {
+    if (error.code !== 'daily_form_page_changed' && !isNavigationContextLoss(error)) throw error;
+    diagnostics.samePage = false;
+    return finish({ status: 'needs_attention', failureCode: 'daily_form_page_changed',
+      reason: diagnostics.submitted ? '表单提交期间页面已改变，尚未取得明确完成信号'
+        : '签到表单页面已改变，未重新导航或提交',
+      submissionAttempted: diagnostics.submitted, retryable: false });
+  } finally { await retainedDocument?.dispose().catch(() => {}); }
 }

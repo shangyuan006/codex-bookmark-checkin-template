@@ -335,7 +335,7 @@ async function inspectNativeChallengeControls(page, expectedOrigin) {
     loadingFrameCount += Number(readiness.loading);
     unreadableFrameCount += Number(readiness.inspectionState === 'unreadable');
     notReadyFrameCount += Number(readiness.inspectionState === 'not_ready');
-    if (!readiness.checkboxReady) continue;
+    if (!readiness.checkboxReady || readiness.documentLoaded !== true) continue;
     readyFrameCount += 1;
     readyFrameElement = frameElement;
     readyFrame = frame;
@@ -403,12 +403,12 @@ async function inspectNativeChallengeControls(page, expectedOrigin) {
   return { candidates, frameClickCandidates, details, readyFrameElement, readyFrame };
 }
 
-export async function clickVisibleNativeChallengeControl(page, expectedOrigin, rawRule, { beforeClick } = {}) {
+export async function clickVisibleNativeChallengeControl(page, expectedOrigin, rawRule, { beforeClick, onProgress } = {}) {
   const rule = normalizeNativeCheckinActionRule(rawRule);
   if (!rule.clickChallenge) return { clicked: false, outcome: "challenge_not_configured" };
   assertBookmarkNavigation(page.url(), [expectedOrigin]);
 
-  const closedShadow = await clickClosedShadowChallengeControl(page, expectedOrigin, { stableMs: rule.challengeFrameStableMs, beforeClick });
+  const closedShadow = await clickClosedShadowChallengeControl(page, expectedOrigin, { stableMs: rule.challengeFrameStableMs, beforeClick, onProgress });
   if (closedShadow) {
     if (closedShadow.clicked) await confirmSameOriginAfterChallengeClick(page, expectedOrigin);
     return closedShadow;
@@ -420,6 +420,7 @@ export async function clickVisibleNativeChallengeControl(page, expectedOrigin, r
   let stableSince = 0;
   let sawFrameCandidate = false;
   let latestDetails = null;
+  let reserved = !beforeClick, recheckCount = 0, layoutChangeCount = 0, reservationWaitMs = 0;
   do {
     let inspection;
     try {
@@ -454,16 +455,44 @@ export async function clickVisibleNativeChallengeControl(page, expectedOrigin, r
       previousBox = box;
       stableSince = Date.now();
     } else if (Date.now() - stableSince >= rule.challengeFrameStableMs) {
-      const stableDetails = { ...details, frameStableMs: Date.now() - stableSince };
+      const stableDetails = { ...details, frameStableMs: Date.now() - stableSince,
+        documentLoaded: details.loadedFrameCount === 1, controlVisible: true, controlEnabled: true,
+        controlUnchecked: true, loading: false, positionStable: true };
       if (!await challengePointIsUnobstructed(page, box, inspection.readyFrameElement)) {
         return { clicked: false, outcome: 'challenge_obstructed', details: stableDetails };
       }
       try {
         if (candidates.length === 1) {
-          if (beforeClick && await beforeClick() !== true) return { clicked: false, outcome: 'challenge_attempt_blocked', details: stableDetails };
-          await candidates[0].click({ timeout: 5_000 });
-          await confirmSameOriginAfterChallengeClick(page, expectedOrigin);
-          return { clicked: true, outcome: "challenge_clicked", details: stableDetails };
+          const control = await candidates[0].elementHandle();
+          if (!control) return { clicked: false, outcome: 'challenge_control_unreadable', details: stableDetails };
+          try {
+            if (!reserved) {
+              const reservationStarted = Date.now();
+              if (await beforeClick() !== true) return { clicked: false, outcome: 'challenge_attempt_blocked', details: stableDetails };
+              reservationWaitMs = Date.now() - reservationStarted; reserved = true;
+            }
+            const fresh = await inspectNativeChallengeControls(page, expectedOrigin);
+            recheckCount++;
+            const finalDetails = { ...stableDetails, recheckCount, layoutChangeCount, reservationWaitMs, preClickRechecked: true };
+            latestDetails = finalDetails;
+            if (fresh.details.failedFrameCount) return { clicked: false, outcome: 'challenge_verification_failed', details: finalDetails };
+            if (fresh.candidates.length !== 1 || fresh.details.readyFrameCount !== 1
+              || fresh.readyFrame !== inspection.readyFrame
+              || fresh.frameClickCandidates.length !== 1
+              || !nativeChallengeFrameGeometryMatches(box, fresh.frameClickCandidates[0])
+              || !await fresh.candidates[0].evaluate((element, original) => element === original, control).catch(() => false)) {
+              layoutChangeCount++; previousBox = null; stableSince = 0;
+              await page.waitForTimeout(250);
+              continue;
+            }
+            finalDetails.hitTarget = await challengePointIsUnobstructed(page, fresh.frameClickCandidates[0], fresh.readyFrameElement);
+            if (!finalDetails.hitTarget) return { clicked: false, outcome: 'challenge_obstructed', details: finalDetails };
+            assertBookmarkNavigation(page.url(), [expectedOrigin]);
+            try { onProgress?.({ phase: 'dispatch_click', details: finalDetails }); } catch { /* diagnostic only */ }
+            await control.click({ timeout: 5_000 });
+            await confirmSameOriginAfterChallengeClick(page, expectedOrigin);
+            return { clicked: true, outcome: "challenge_clicked", details: finalDetails };
+          } finally { await control.dispose().catch(() => {}); }
         }
         return { clicked: false, outcome: 'challenge_control_unreadable', details: stableDetails };
       } catch {

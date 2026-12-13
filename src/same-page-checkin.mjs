@@ -1,6 +1,8 @@
 import { assertBookmarkNavigation } from "./security.mjs";
 import { sanitizeSequentialClickDiagnostics } from './sequential-click-diagnostics.mjs';
-import { hasCloudflareDomFrame } from './challenge-frame-state.mjs';
+import { hasCloudflareDomFrame, hasVisibleCloudflareFrame } from './challenge-frame-state.mjs';
+import { readClosedShadowChallengeState } from './closed-shadow-challenge.mjs';
+import { verificationSessionRecoveryPolicy } from './unsigned-recovery.mjs';
 
 export function getSamePageManualRule(target, config) {
   const raw = config.samePageManualCheckinRules?.[target.origin];
@@ -36,6 +38,7 @@ export function getSamePageManualRule(target, config) {
       throw new Error('Verification load recovery requires an exact reviewed retry control and GET path');
     }
   }
+  if (raw.verificationSessionRecovery != null) verificationSessionRecoveryPolicy({ ...target, actionType: raw.sequentialActionType }, config);
   return { ...raw, attentionAfterMs: Math.max(1000, Math.min(600_000, Number(raw.attentionAfterMs) || 120_000)) };
 }
 
@@ -120,18 +123,10 @@ export async function readSamePageReadiness(page, target, rule) {
         }),
       };
     });
-    // frameElement also reaches an iframe mounted inside a closed shadow root.
-    for (const frame of page.frames?.() ?? []) {
-      try {
-        const url = new URL(frame.url());
-        if (url.protocol !== 'https:' || url.hostname !== 'challenges.cloudflare.com' || url.username || url.password) continue;
-        const element = await frame.frameElement();
-        try { visible.cloudflare ||= await element.isVisible(); } finally { await element.dispose(); }
-      } catch { /* Replaced or unreadable frames remain unclassified. */ }
-    }
     // Do not gate the existing closed-root click helper on Playwright's later
-    // frame attachment. The helper still waits for its actual control to load.
+    // frame attachment or a stale Frame owner. Inspect the browser DOM first.
     if (!visible.cloudflare) visible.cloudflare = await hasCloudflareDomFrame(page) === true;
+    if (!visible.cloudflare) visible.cloudflare = await hasVisibleCloudflareFrame(page, target.origin);
     provider = visible.aliyun && visible.cloudflare ? 'mixed' : visible.aliyun ? 'aliyun' : visible.cloudflare ? 'cloudflare' : 'unknown';
     response.widgetPresent ||= visible.aliyun || visible.cloudflare;
     response.widgetElementPresent ||= response.widgetPresent;
@@ -139,6 +134,10 @@ export async function readSamePageReadiness(page, target, rule) {
   }
   if (page.url() !== url) return { widgetPresent: false, responseReady: false, buttonReady: false,
     pageStatus: 'unexpected_page', verificationProvider: 'unknown' };
+  if (provider === 'cloudflare' && response.widgetPresent) {
+    const observed = await readClosedShadowChallengeState(page, target.origin);
+    response.verificationStage = observed?.stage ?? (response.responseReady ? 'passed' : 'visible_unknown');
+  }
   if (provider === 'aliyun') {
     response.verificationStage = await page.evaluate(selector => {
       const visible = element => { const r=element.getBoundingClientRect(),s=getComputedStyle(element);
@@ -253,10 +252,10 @@ export async function continueCheckinOnSamePage({ readState, readReady, submit, 
   let failureCode = null, clickOutcome = initialSubmissionAttempted ? 'existing_intent' : 'not_attempted';
   let submissionDiagnostics = {}, submissionAttempted = initialSubmissionAttempted, failureReason = null;
   let firstSubmissionFailure = null, preDispatchRetries = 0;
-  const stage = async (name, readiness) => {
+  const stage = async (name, readiness, terminalResult = false) => {
     submissionDiagnostics = { ...await readSubmissionDiagnostics(), clickOutcome };
     const rejection = samePageSubmissionFailure(submissionDiagnostics, rule);
-    if (name !== 'completed' && rejection) {
+    if (name !== 'completed' && !terminalResult && rejection) {
       failureCode = rejection.failureCode; failureReason = rejection.reason; name = 'submission_rejected';
     }
     submissionAttempted = submissionDiagnostics.intentReserved === true
@@ -284,6 +283,11 @@ export async function continueCheckinOnSamePage({ readState, readReady, submit, 
         await stage("completed");
         return finish(state);
       }
+      if (state?.status === 'login_required' && state.failureCode === 'reward_account_changed') {
+        failureCode = null; failureReason = null;
+        await stage('waiting_for_login', undefined, true);
+        return finish(state);
+      }
       if (isClosed()) break;
       if (await shouldClose()) return finish({ status: 'unconfirmed', reason: stopReason });
       // Keep observing controls after an attempted click; a stale pre-click
@@ -308,6 +312,11 @@ export async function continueCheckinOnSamePage({ readState, readReady, submit, 
           clickOutcome = submitted?.clicked === false ? 'existing_intent' : 'click_returned';
           waitingSince = now();
           failureCode = null; failureReason = null;
+        }
+        if (submitted?.stopResult && ['signed', 'already_signed', 'login_required'].includes(submitted.stopResult.status)) {
+          failureCode = null; failureReason = null;
+          await stage(submitted.stopResult.status === 'login_required' ? 'waiting_for_login' : 'completed', undefined, true);
+          return finish(submitted.stopResult);
         }
         phase = 'inspection';
       }

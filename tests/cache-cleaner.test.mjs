@@ -16,7 +16,8 @@ const quotePowerShell = value => `'${value.replaceAll("'", "''")}'`;
 async function runCleaner(configPath, apply = false, queryFails = false) {
   const { stdout } = await execFileAsync(powershellExecutable, [
     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-    "-Command", `function Get-CimInstance { param($ClassName,$Filter,$ErrorAction)
+    "-Command", `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
+    function Get-CimInstance { param($ClassName,$Filter,$ErrorAction)
       if ($ClassName -ne 'Win32_Process' -or $Filter -ne "Name='chrome.exe'") { throw 'Unexpected process query' }
       ${queryFails ? "throw 'Fixture process query failed'" : 'return @()'}
     }; function Get-WmiObject { param($Class,$Filter,$ErrorAction) throw 'Fixture WMI query failed' }

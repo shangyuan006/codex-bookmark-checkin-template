@@ -111,7 +111,7 @@ for (const scenario of ['same_day', 'stale', 'different_account', 'assumed', 'al
 
 test('legacy null action entries neither crash comparisons nor supply missing completion evidence', () => {
   const now = new Date(), legacy = bindSuccessEvidence({ ...target, status: 'signed', actionResults: [null],
-    evidence: successEvidence('page_text', 'page_completion_text') }, target);
+    evidence: successEvidence('page_text', 'page_completion_text', now) }, target, {}, now);
   assert.doesNotThrow(() => recoveryProgressSignature(legacy)); assert.equal(sameResultIdentity(legacy, legacy), true);
   assert.deepEqual(sanitizeForPersistence(legacy).actionResults, []);
   const pending = { ...target, status: 'needs_attention', actionResults: [null], observedAt: new Date(now.getTime() - 1000).toISOString() };

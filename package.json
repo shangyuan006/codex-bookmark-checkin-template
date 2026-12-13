@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
+    "test:unit": "node scripts/run-test-suite.mjs unit",
+    "test:contracts": "node scripts/run-test-suite.mjs contracts",
     "test:browser": "node scripts/run-browser-fixtures.mjs",
     "health": "node src/health-cli.mjs",
     "preflight": "node src/preflight.mjs",

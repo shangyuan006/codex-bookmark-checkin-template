@@ -2,6 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateRuntimeRules } from './runtime-rule-validation.mjs';
+import { inspectConfigSourceState } from './config-source-state.mjs';
+import { readCodeFile } from './code-inventory.mjs';
 
 const schema = JSON.parse(await fs.readFile(new URL('../shared/config-schema.json', import.meta.url), 'utf8'));
 export const resolveProjectRoot = () => path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -92,7 +94,7 @@ function freeze(value) {
   return value;
 }
 export async function loadRuntimeConfig(root = resolveProjectRoot(), { optional = false, strictUnknown = false } = {}) {
-  const config = await fs.readFile(path.join(root,'config/config.json'),'utf8').then(JSON.parse).catch(error=>{
+  const config = await readCodeFile(root, 'config/config.json').then(bytes => JSON.parse(bytes.toString('utf8'))).catch(error=>{
     if (optional && error.code === 'ENOENT') return {}; throw error;
   });
   const validation = assertRuntimeConfig(config,{strictUnknown});
@@ -100,14 +102,20 @@ export async function loadRuntimeConfig(root = resolveProjectRoot(), { optional 
   if (validation.issues.length) process.stderr.write('配置警告：'+validation.issues.map(i=>i.field+':'+i.code).join(', ')+'\n');
   return freeze({ ...normalizeRuntimeProfilePaths(config, root), submissionJournalPath:path.resolve(root,'data/submission-journal.json') });
 }
+export async function inspectRuntimeConfiguration(root = resolveProjectRoot(), { strictUnknown = false } = {}) {
+  try {
+    const config = JSON.parse(await readCodeFile(root, 'config/config.json'));
+    const report = validateRuntimeConfig(config, { strictUnknown });
+    try { if (report.ok) await validateRuntimePaths(config, root); }
+    catch { report.ok = false; report.issues.push({ field: 'automationUserDataDir', code: 'invalid_private_path', severity: 'error' }); }
+    return { ...report, configSourceState: await inspectConfigSourceState(root) };
+  } catch { return { ok: false, issues: [{ field: 'configuration', code: 'config_unreadable', severity: 'error' }] }; }
+}
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const index = process.argv.indexOf('--root');
     const root = index < 0 ? resolveProjectRoot() : path.resolve(process.argv[index+1]);
-    const config = JSON.parse(await fs.readFile(path.join(root,'config/config.json'),'utf8'));
-    const report = validateRuntimeConfig(config,{strictUnknown:process.argv.includes('--strict')});
-    try { if (report.ok) await validateRuntimePaths(config,root); }
-    catch { report.ok=false; report.issues.push({field:'automationUserDataDir',code:'invalid_private_path',severity:'error'}); }
+    const report = await inspectRuntimeConfiguration(root, { strictUnknown: process.argv.includes('--strict') });
     console.log(JSON.stringify(report)); if (!report.ok) process.exitCode=1;
   } catch { console.log(JSON.stringify({ok:false,issues:[{field:'configuration',code:'config_unreadable',severity:'error'}]})); process.exitCode=1; }
 }

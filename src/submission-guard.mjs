@@ -13,7 +13,7 @@ import { localRunDate } from './retry-policy.mjs';
 import { resultDisplayReason } from './result-presentation.mjs';
 import { sanitizeSequentialClickDiagnostics, sanitizeSubmissionDiagnostics } from './sequential-click-diagnostics.mjs';
 import { sequentialVerificationRecoveryKey, nativeReplayChallengeKey } from './sequential-verification-recovery.mjs';
-import { unsignedRecoveryReceipt, validStoredUnsignedRecovery } from './unsigned-recovery.mjs';
+import { unsignedRecoveryReceipt, validStoredUnsignedRecovery, verificationSessionRecoveryPolicy } from './unsigned-recovery.mjs';
 
 export const SUBMISSION_SCOPE = Symbol('submissionScope');
 const pageScopes = new WeakMap();
@@ -131,6 +131,7 @@ export function outstandingSubmissions(journal, identity) {
 export async function readSubmissionJournal(file) {
   try {
     const journal = JSON.parse(await fs.readFile(file,'utf8'));
+    const byId = new Map(Array.isArray(journal?.entries) ? journal.entries.map(entry => [entry?.id, entry]) : []);
     if (journal?.version !== 1 || !Array.isArray(journal.entries)
       || new Set(journal.entries.map(entry=>entry?.id)).size!==journal.entries.length
       || journal.entries.some(entry => {
@@ -141,7 +142,10 @@ export async function readSubmissionJournal(file) {
         return !/^[a-f0-9-]{36}$/.test(entry?.id??'') || typeof entry.cycleId!=='string' || entry.cycleId.length>200
           || !entry.cycleId || !Number.isFinite(Date.parse(entry.startedAt??''))
           || !Array.isArray(entry.history)||!entry.history.length
-          || entry.history.some(event=>!event?.event||!Number.isFinite(Date.parse(event.at??'')))
+          || entry.history.some(event=>!event?.event||!Number.isFinite(Date.parse(event.at??''))
+            || event.observations != null && (!Number.isSafeInteger(event.observations) || event.observations < 1
+              || event.event !== 'read_only_unconfirmed' || !Number.isFinite(Date.parse(event.firstAt ?? ''))
+              || Date.parse(event.firstAt) > Date.parse(event.at)))
           || !['intent','uncertain','confirmed','rejected'].includes(entry.state)
           || (entry.accountFingerprint != null && !/^[a-f0-9]{64}$/.test(entry.accountFingerprint))
           || (entry.nativeChallenge != null && (entry.nativeChallenge.version !== 1
@@ -158,7 +162,7 @@ export async function readSubmissionJournal(file) {
           || (entry.unsignedRecovery != null && (!validStoredUnsignedRecovery(entry)
             || !/^[a-f0-9]{64}$/.test(entry.unsignedRecovery.receipt.id ?? '')
             || !Array.isArray(entry.unsignedRecovery.originalIntentIds) || entry.unsignedRecovery.originalIntentIds.length !== 1
-            || !journal.entries.some(prior => prior.id === entry.unsignedRecovery.originalIntentIds[0]
+            || ![byId.get(entry.unsignedRecovery.originalIntentIds[0])].some(prior => prior
               && prior.id !== entry.id && prior.cycleId === entry.cycleId && prior.profileBinding === entry.profileBinding
               && prior.accountFingerprint === entry.accountFingerprint
               && prior.history?.some(event => event.event === 'unsigned_recovery_reserved' && event.recoveryIntentId === entry.id))))
@@ -169,6 +173,23 @@ export async function readSubmissionJournal(file) {
     if (error.code === 'ENOENT') return {version:1,entries:[]};
     throw new Error('提交隔离记录不可读取，拒绝继续提交');
   }
+}
+
+function foldObservationHistory(history) {
+  const output = [];
+  const summary = ({ at, firstAt, observations, ...event }) => JSON.stringify(event);
+  for (const event of history) {
+    const previous = output.at(-1);
+    // Only adjacent identical diagnostics fold. Recovery events and changes in
+    // verification/provider/error state retain their original ordering.
+    if (event.event === 'read_only_unconfirmed' && previous?.event === event.event
+      && summary(previous) === summary(event) && Date.parse(event.at) >= Date.parse(previous.at)
+      && Number.isSafeInteger((previous.observations ?? 1) + (event.observations ?? 1))) {
+      output[output.length - 1] = { ...previous, firstAt: previous.firstAt ?? previous.at,
+        at: event.at, observations: (previous.observations ?? 1) + (event.observations ?? 1) };
+    } else output.push(event);
+  }
+  return output;
 }
 
 export function quarantineResult(entries) {
@@ -189,7 +210,7 @@ function submissionObservation(result) {
     ? { pageStatus: readiness.pageStatus,
       ...Object.fromEntries(['widgetPresent', 'buttonVisible', 'buttonEnabled'].filter(key => typeof readiness[key] === 'boolean')
         .map(key => [key, readiness[key]])),
-      ...(['absent', 'awaiting_trigger', 'awaiting_drag', 'checking', 'rejected', 'passed', 'visible_unknown'].includes(readiness.verificationStage)
+      ...(['absent', 'awaiting_trigger', 'awaiting_drag', 'checking', 'rejected', 'expired', 'passed', 'visible_unknown'].includes(readiness.verificationStage)
         ? { verificationStage: readiness.verificationStage } : {}),
       ...(['aliyun', 'cloudflare', 'unknown', 'mixed'].includes(readiness.verificationProvider)
         ? { verificationProvider: readiness.verificationProvider } : {}) } : null;
@@ -320,21 +341,26 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
     if (!profileBinding || !ruleKey || ruleKey !== nativeReplayChallengeKey(target, config)
       || !Number.isFinite(documentStartedAt)) return null;
     const { current } = partitionSubmissions(blockingEntries(journal), target, config, at);
+    const refreshed = current.length === 1 && validStoredUnsignedRecovery(current[0])
+      && verificationSessionRecoveryPolicy(target, config);
     if (current.length !== 1 || current[0].cycleId !== cycleId || current[0].profileBinding !== profileBinding
       || current[0].accountFingerprint && current[0].accountFingerprint !== accountFingerprint
       || current[0].nativeChallenge?.ruleKey !== ruleKey
       || current[0].nativeChallenge?.documentStartedAt !== documentStartedAt
       || journal.entries.some(entry => entry.cycleId === cycleId
         && Object.keys(identity).every(key => entry.identity[key] === identity[key])
-        && (entry.nativeChallenge?.clickReservedAt || entry.nativeChallenge?.endedAt))) return null;
+        && (entry.nativeChallenge?.clickReservedAt || entry.nativeChallenge?.endedAt
+          && !(refreshed && current[0].unsignedRecovery.originalIntentIds.includes(entry.id))))) return null;
     return current[0];
   };
   async function change(operation) {
     const lease = await acquireRunLock(`${file}.lock`);
     try {
       const journal = await readSubmissionJournal(file);
+      const before = JSON.stringify(journal);
       const outcome = await operation(journal);
-      await atomicWriteJson(file,journal);
+      for (const entry of journal.entries) entry.history = foldObservationHistory(entry.history);
+      if (JSON.stringify(journal) !== before) await atomicWriteJson(file,journal);
       return outcome;
     } finally { await releaseRunLock(lease); }
   }
@@ -676,7 +702,6 @@ export function createSubmissionScope(file, target, config={}, {now=()=>new Date
       intentId = null;
     },
     async observe(result) {
-      if (!(await this.pending()).length) return [];
       return change(journal => {
         const outstanding = blockingEntries(journal);
         for (const entry of outstanding) {
@@ -718,12 +743,15 @@ export async function runWithSubmissionJournal(file,target,config,run,{now=()=>n
       const recovered = await scope.confirmedReceipt();
       if (recovered) return recovered;
     }
-    let result = await run({...config,checkinReadOnly:config.checkinReadOnly===true || previous.length>0,[SUBMISSION_SCOPE]:scope});
+    const prepareDailyFormReadiness = config.prepareDailyFormReadiness === true && config.checkinReadOnly !== true
+      && previous.length > 0 && !partitionSubmissions(previous, target, config, now()).current.length;
+    let result = await run({...config,checkinReadOnly:config.checkinReadOnly===true || previous.length>0,
+      prepareDailyFormReadiness,[SUBMISSION_SCOPE]:scope});
     if(previous.length && config.checkinReadOnly!==true && result?.status==="not_signed") {
       const {current}=partitionSubmissions(previous,target,config,now());
       if(!current.length) {
         await scope.prepareNewCycleAfterVerifiedReadiness(result);
-        result=await run({...config,checkinReadOnly:false,[SUBMISSION_SCOPE]:scope});
+        result=await run({...config,checkinReadOnly:false,prepareDailyFormReadiness:false,[SUBMISSION_SCOPE]:scope});
       }
     } else if (previous.length && config.checkinReadOnly !== true && scope.reauthenticationRecoveryPrepared()) {
       result = await run({...config,checkinReadOnly:false,[SUBMISSION_SCOPE]:scope});

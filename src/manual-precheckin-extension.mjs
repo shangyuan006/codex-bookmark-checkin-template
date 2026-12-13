@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -153,7 +154,7 @@ export async function buildManualPrecheckinExtension({
     throw new Error("refusing unsafe manual pre-check-in input");
   }
   const [config, input] = await Promise.all([
-    fs.readFile(path.join(rootDirectory, "config", "config.json"), "utf8").then(JSON.parse),
+    loadRuntimeConfig(rootDirectory),
     fs.readFile(inputPath, "utf8").then(JSON.parse),
   ]);
   const plan = await readBookmarkPlan(config.bookmarksPath, config);

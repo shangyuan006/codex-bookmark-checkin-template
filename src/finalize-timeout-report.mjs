@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,7 +89,7 @@ async function main() {
   const requestedProgressPath = progressIndex >= 0 ? String(process.argv[progressIndex + 1] ?? "").trim() : "";
   if (!requestedProgressPath) throw new Error("用法: node src/finalize-timeout-report.mjs --progress-report <logs/progress.json>");
 
-  const config = JSON.parse(await fs.readFile(path.join(rootDirectory, "config", "config.json"), "utf8"));
+  const config = await loadRuntimeConfig(rootDirectory);
   const logsRoot = path.resolve(rootDirectory, "logs");
   const progressPath = path.resolve(requestedProgressPath);
   if (!progressPath.startsWith(`${logsRoot}${path.sep}`) || path.basename(progressPath) !== "progress.json") {

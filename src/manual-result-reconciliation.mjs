@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import path from "node:path";
 import { atomicWriteJson } from "./security.mjs";
 import { acquireRunLock, releaseRunLock } from "./run-lock.mjs";
@@ -114,10 +115,7 @@ export function reconcileManualDocument(document,report,kind,{now=new Date(),con
 // Merge only verified selected targets; never clear unrelated human work.
 export async function syncManualCompletion(projectRoot,report,{now=new Date()}={}) {
   const updates=[];
-  const config=await fs.readFile(path.join(projectRoot,"config","config.json"),"utf8").then(JSON.parse).catch(error=>{
-    if(error.code==="ENOENT") return {};
-    throw error;
-  });
+  const config = await loadRuntimeConfig(projectRoot, { optional: true });
   for(const [kind,name] of [["verification","manual-verification.json"],["handoff","manual-handoff.json"]]) {
     const file=path.join(projectRoot,"tmp",name);
     try { await fs.access(file); } catch(error) { if(error.code==="ENOENT") continue; throw error; }

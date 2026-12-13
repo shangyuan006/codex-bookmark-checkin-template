@@ -198,6 +198,43 @@ test('offline Edge never submits when grace expires, the form changes, or the sa
   }
 });
 
+test('offline Edge stops if a form snapshot adopts a replacement document at the same URL', browserOptions, async t => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage(); let submissions = 0, snapshots = 0;
+  await page.exposeFunction('recordSubmit', () => submissions++);
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8',
+    body: pendingHtml.replace('disabled>请先完成验证', '>验证已通过点此提交').replace(/<iframe[^>]*><\/iframe>/, '')
+      + '<script>document.querySelector("form").onsubmit=e=>{e.preventDefault();recordSubmit()}</script>' }));
+  await page.goto(origin + '/daily.php');
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = async (...args) => {
+    if (args[1]?.visibleSelectors && ++snapshots === 2) await page.reload();
+    return evaluate(...args);
+  };
+  const result = await runConfiguredDailyFormCheckin(page, target, formConfig, { waitMs: 1000 });
+  assert.equal(result.failureCode, 'daily_form_page_changed'); assert.equal(result.formDiagnostics.samePage, false);
+  assert.equal(result.submissionAttempted, false); assert.equal(result.actionAttempted, false); assert.equal(submissions, 0);
+});
+
+test('offline Edge accepts completion after the submitted form navigates to a new document', browserOptions, async t => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage(); let submissions = 0;
+  await page.route('**/*', route => {
+    if (route.request().method() === 'POST') {
+      submissions++;
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<a href="/logout.php">退出</a>连续签到 5 天，获得 100 魔力' });
+    }
+    return route.fulfill({ contentType: 'text/html; charset=utf-8',
+      body: pendingHtml.replace('<form id="daily">', '<form id="daily" method="post">')
+        .replace('disabled>请先完成验证', '>验证已通过点此提交').replace(/<iframe[^>]*><\/iframe>/, '') });
+  });
+  await page.goto(origin + '/daily.php');
+  const result = await runConfiguredDailyFormCheckin(page, target, formConfig, { waitMs: 1000 });
+  assert.equal(result.status, 'signed'); assert.equal(result.submissionAttempted, true); assert.equal(submissions, 1);
+});
+
 test('offline widget diagnostics distinguish empty and loaded documents without exposing text or changing readiness', browserOptions, async t => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());

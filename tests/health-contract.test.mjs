@@ -7,6 +7,21 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildCurrentPlan, loadCurrentPlan } from "../src/current-plan.mjs";
 import { powershellExecutable } from "./helpers/powershell.mjs";
+import { collectHealthProbes } from "../src/health-probes.mjs";
+
+test('aggregated health probes isolate synchronous and asynchronous failures without leaking details', async () => {
+  const result = await collectHealthProbes('fixture', {
+    currentPlan: () => { throw new Error('PRIVATE_PATH'); },
+    runtimeIntegrity: async () => ({ ok: true }),
+    configValidation: async () => { throw new Error('PRIVATE_CONFIG'); },
+    ocrModel: () => ({ ok: true, code: 'ocr_model_ready' }),
+  });
+  assert.equal(result.currentPlan, null);
+  assert.equal(result.runtimeIntegrity.ok, true);
+  assert.equal(result.configValidation.ok, false);
+  assert.equal(result.ocrModel.ok, true);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+});
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const healthScript = path.join(root, "scripts", "Test-CheckinHealth.ps1");
@@ -34,7 +49,7 @@ function runHealth(fixtureRoot, {
     scheduledTaskQueryFails
       ? "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) throw 'PRIVATE_TASK_QUERY' }"
       : `function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) [pscustomobject]@{ State = ${quotePowerShell(scheduledTaskState)}; Actions = @([pscustomobject]@{ Arguments = ${quotePowerShell(`-NoProfile -File "${schedulerScript}" -Once`)} }); Triggers = @(${triggers}) } }`,
-    `function Get-CimInstance { [CmdletBinding()] param([string]$ClassName) ${processQueryFails ? "throw 'PRIVATE_PROCESS_QUERY'" : '@()'} }`,
+    `function Get-CimInstance { [CmdletBinding()] param([string]$ClassName, [string]$Filter) ${processQueryFails ? "throw 'PRIVATE_PROCESS_QUERY'" : '@()'} }`,
     `function Get-ItemProperty { [CmdletBinding()] param([string]$Path) ${runKeyQueryFails ? "throw 'PRIVATE_RUN_KEY_QUERY'" : '[pscustomobject]@{}'} }`,
   ] : [];
   const command = [
@@ -230,18 +245,48 @@ test("health contract returns exit 2 when setup is missing", async (context) => 
   assert.ok(Number.isFinite(Date.parse(result.report.checkedAt)));
 });
 
-test("health contract returns exit 3 for execution failures without exposing the exception", async (context) => {
+test("health contract reports unreadable config without exposing the exception", async (context) => {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "bookmark-health-error-"));
   context.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
   await fs.mkdir(path.join(fixtureRoot, "config"), { recursive: true });
-  await fs.writeFile(path.join(fixtureRoot, "config", "config.json"), "{invalid", "utf8");
+  await fs.writeFile(path.join(fixtureRoot, "config", "config.json"), "{PRIVATE_INVALID_CONFIG", "utf8");
   const result = runHealth(fixtureRoot);
 
-  assert.equal(result.exitCode, 3, result.stderr);
+  assert.equal(result.exitCode, 2, result.stderr);
   assert.equal(result.report.schemaVersion, 1);
-  assert.equal(result.report.reason, "health_check_error");
-  assert.deepEqual(result.report.failedChecks, ["healthCheckExecution"]);
+  assert.equal(result.report.reason, "config_unreadable");
+  assert.deepEqual(result.report.failedChecks, ["configReadable", "runtimeConfigValid"]);
+  assert.equal(result.report.configValidation.issues[0].code, 'config_unreadable');
   assert.equal(Object.hasOwn(result.report, "error"), false);
+  assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_INVALID_CONFIG/);
+});
+
+for (const value of ['null', '[]', '[{}]', '"PRIVATE_CONFIG"', '42', 'true']) {
+  test('health contract rejects a non-object configuration root: ' + value.replace(/PRIVATE_CONFIG/, 'string'), async t => {
+    const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'health-invalid-root-'));
+    t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+    await fs.mkdir(path.join(fixtureRoot, 'config'));
+    await fs.writeFile(path.join(fixtureRoot, 'config/config.json'), value);
+    const result = runHealth(fixtureRoot);
+    assert.equal(result.exitCode, 2, result.stderr);
+    assert.equal(result.report.reason, 'config_unreadable');
+    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_CONFIG/);
+  });
+}
+
+test('health CLI starts its diagnostic script even with damaged configuration', async t => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'health-cli-bootstrap-'));
+  t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  for (const directory of ['src', 'scripts', 'config']) await fs.mkdir(path.join(fixtureRoot, directory));
+  await fs.copyFile(path.join(root, 'src/health-cli.mjs'), path.join(fixtureRoot, 'src/health-cli.mjs'));
+  await fs.writeFile(path.join(fixtureRoot, 'config/config.json'), '{PRIVATE_INVALID_CONFIG');
+  await fs.writeFile(path.join(fixtureRoot, 'scripts/Test-CheckinHealth.ps1'),
+    `'{"schemaVersion":1,"healthy":false,"reason":"config_unreadable"}'\nexit 2\n`);
+  const result = spawnSync(process.execPath, [path.join(fixtureRoot, 'src/health-cli.mjs')],
+    { cwd: fixtureRoot, encoding: 'utf8', windowsHide: true });
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(JSON.parse(result.stdout.trim()).reason, 'config_unreadable');
+  assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_INVALID_CONFIG/);
 });
 
 test("health contract returns exit 0 only for today's complete result matching the active Edge bookmark plan", async (context) => {

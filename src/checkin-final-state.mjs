@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validManualCompletion } from './manual-result-reconciliation.mjs';
@@ -23,7 +24,8 @@ export async function readCheckinFinalState(root, { now = new Date() } = {}) {
   const readErrors = [];
   async function read(relative, label) {
     try {
-      const value = JSON.parse(await fs.readFile(path.join(root, relative), 'utf8'));
+      const value = label === 'config' ? await loadRuntimeConfig(root)
+        : JSON.parse(await fs.readFile(path.join(root, relative), 'utf8'));
       if (!value || typeof value !== 'object' || Array.isArray(value)) { readErrors.push(label); return null; }
       return value;
     }

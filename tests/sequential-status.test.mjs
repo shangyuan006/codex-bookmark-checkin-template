@@ -181,6 +181,47 @@ test('unconfigured same-origin writes are counted without claiming a submission 
   assert.equal(view.counts().clicks, 1);
 });
 
+for (const scenario of ['transient', 'permanent', 'write_observed', 'status_changed', 'dispatch_failed']) {
+  test(`ordinary pre-dispatch recovery is bounded: ${scenario}`, async t => {
+    const file = await journal(t), view = fixture({ values: scenario === 'status_changed' ? [false, true] : [false, false, true] });
+    const locate = view.page.locator; let trials = 0, dispatches = 0;
+    view.page.locator = () => ({ elementHandles: async () => {
+      const handles = await locate().elementHandles(), click = handles[0].click;
+      handles[0].click = async options => {
+        if (options.trial) {
+          trials++;
+          if (scenario === 'write_observed' && trials === 1) {
+            view.page.emit('request', { url: () => origin + '/background', method: () => 'POST' });
+          }
+          if (scenario === 'permanent' || scenario !== 'dispatch_failed' && trials === 1) throw Error('Timeout private-fixture');
+        } else {
+          dispatches++;
+          if (scenario === 'dispatch_failed') throw Error('Timeout private-fixture');
+        }
+        return click(options);
+      };
+      return handles;
+    } });
+    const result = await tryConfiguredSequentialActions(view.page, target, { ...config, submissionJournalPath: file });
+    const entries = (await readSubmissionJournal(file)).entries;
+    if (scenario === 'transient') {
+      assert.equal(result.status, 'signed'); assert.equal(trials, 2); assert.equal(dispatches, 1);
+      assert.equal(entries.length, 1); assert.equal(entries[0].state, 'confirmed');
+      const diagnostic = result.actionResults[0].submissionDiagnostics;
+      assert.equal(diagnostic.preDispatchRetryCount, 1);
+      assert.equal(diagnostic.firstPreDispatchFailure.phase, 'trial_click');
+      assert.equal(diagnostic.firstPreDispatchFailure.dispatchInvoked, false);
+      assert.match(JSON.stringify(entries[0].history), /firstPreDispatchFailure/);
+    } else {
+      assert.equal(result.status, 'needs_attention');
+      assert.equal(trials, scenario === 'permanent' ? 2 : 1);
+      assert.equal(dispatches, scenario === 'dispatch_failed' ? 1 : 0);
+      assert.equal(entries.length, scenario === 'dispatch_failed' ? 1 : 0);
+    }
+    assert.doesNotMatch(JSON.stringify(result), /private-fixture/);
+  });
+}
+
 test('offline Edge waits for the delayed status endpoint while the real button remains pending', {
   skip: process.env.CHECKIN_BROWSER_FIXTURES !== '1', timeout: 15000,
 }, async t => {

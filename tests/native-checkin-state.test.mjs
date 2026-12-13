@@ -78,7 +78,7 @@ test('origins without session configuration retain existing behavior',async()=>{
 });
 
 function frame(url,{visible=true,checked=false,detached=false}={}) {
-  return {url:()=>url,frameElement:async()=>{
+  return {url:()=>url,isDetached:()=>detached,frameElement:async()=>{
     if(detached)throw new Error('detached');
     return {isVisible:async()=>visible,boundingBox:async()=>({x:1,y:1,width:300,height:65})};
   },evaluate:async()=>({resolvedState:checked,failed:false,loading:false,checkboxReady:!checked})};

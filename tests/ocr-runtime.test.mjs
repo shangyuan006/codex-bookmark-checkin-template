@@ -99,3 +99,28 @@ test('worker launch and IPC failures return fixed environment diagnostics',async
     });
   }
 });
+
+test('business recognition failure keeps a healthy worker; idle expiry and close release it', async t => {
+  const f = fakeRuntime({ idleMs: 80 }); t.after(() => f.runtime.close());
+  await assert.rejects(f.runtime.run(async w => { await w.recognize(Buffer.from('a')); throw new Error('no_match'); }), /no_match/);
+  await f.runtime.run(w => w.recognize(Buffer.from('b')));
+  assert.equal(f.spawns(), 1); assert.equal(f.kills(), 0);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(f.kills(), 1);
+  await f.runtime.run(w => w.recognize(Buffer.from('c')));
+  f.runtime.close(); assert.equal(f.kills(), 2);
+});
+
+test('model cache rejects corruption even with identical size and restored modification time', async t => {
+  if (!(await inspectOcrModel()).ok) return t.skip('optional local model is absent');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ocr-cache-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'eng.traineddata');
+  await fs.copyFile(path.resolve('eng.traineddata'), file);
+  assert.equal((await inspectOcrModel(directory)).ok, true);
+  assert.equal((await inspectOcrModel(directory)).ok, true);
+  const stat = await fs.stat(file), handle = await fs.open(file, 'r+');
+  try { await handle.write(Buffer.from([0, 0, 0, 0]), 0, 4, 0); } finally { await handle.close(); }
+  await fs.utimes(file, stat.atime, stat.mtime);
+  assert.equal((await inspectOcrModel(directory)).code, 'ocr_model_invalid');
+});

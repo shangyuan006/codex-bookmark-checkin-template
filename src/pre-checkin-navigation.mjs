@@ -425,14 +425,28 @@ export async function navigateConfiguredPreCheckinPage(
 ) {
   const rule = getConfiguredPreCheckinNavigationRule(target, activeOrigin, config);
   if (!rule) return false;
+  const historicalFormEntry = readOnlyLinksOnly && config.prepareDailyFormReadiness === true
+    && rule.dailyUnsignedForm && rule.terminalRequireAuthenticatedPage === true;
   // Native quarantine verification may follow one explicitly configured
   // result-page link, but must never click a button or execute a JS action.
-  if (readOnlyLinksOnly && (config.checkinReadOnly !== true || !rule.readOnlyFallbackToExpectedPath
-    || rule.terminalWhenNavigationControlMissing || rule.steps.length !== 1
-    || rule.steps[0].role !== 'link' || rule.steps[0].allowHidden)) return false;
+  if (readOnlyLinksOnly && (config.checkinReadOnly !== true || rule.steps.length !== 1 || rule.steps[0].allowHidden
+    || !historicalFormEntry && (!rule.readOnlyFallbackToExpectedPath
+      || rule.terminalWhenNavigationControlMissing || rule.steps[0].role !== 'link'))) return false;
   const allowedOrigins = target.allowedOrigins ?? [target.origin];
   const initialUrl = assertBookmarkNavigation(page.url(), allowedOrigins);
   const initialPath = new URL(initialUrl).pathname;
+  if (historicalFormEntry) {
+    if (!(rule.terminalMissingControlPaths ?? ['/', '/index.php']).includes(initialPath)) return false;
+    const home = await page.evaluate(() => {
+      const visible = element => { const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+        return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'; };
+      return { loaded: document.readyState === 'complete',
+        authenticated: [...document.querySelectorAll('a')].some(a => visible(a) && /log[-_]?out|exit\.php/i.test(a.getAttribute('href') ?? '')),
+        hasPassword: [...document.querySelectorAll('input[type=password]')].some(visible),
+        challenge: [...document.querySelectorAll('iframe[src*="challenge" i],iframe[src*="captcha" i],.cf-turnstile,.h-captcha,#sl-check')].some(visible) };
+    });
+    if (!home.loaded || !home.authenticated || home.hasPassword || home.challenge || page.url() !== initialUrl) return false;
+  }
   if (rule.terminalPaths?.includes(initialPath)) return { terminalPath: initialPath };
   if (hasCheckinAction
     || initialPath === rule.expectedPath
@@ -449,7 +463,7 @@ export async function navigateConfiguredPreCheckinPage(
         rule.terminalPaths ?? [],
       );
     } catch (error) {
-      if (config.checkinReadOnly === true && rule.readOnlyFallbackToExpectedPath === true
+      if (!historicalFormEntry && config.checkinReadOnly === true && rule.readOnlyFallbackToExpectedPath === true
         && !rule.terminalWhenNavigationControlMissing
         && error instanceof Error && error.message === "pre-check-in navigation control was not found") {
         const snapshot = await page.evaluate(() => {
@@ -471,7 +485,7 @@ export async function navigateConfiguredPreCheckinPage(
         assertBookmarkNavigation(page.url(), allowedOrigins);
         return new URL(page.url()).pathname === rule.expectedPath;
       }
-      if (rule.terminalWhenNavigationControlMissing
+      if (!historicalFormEntry && rule.terminalWhenNavigationControlMissing
         && error instanceof Error
         && error.message === "pre-check-in navigation control was not found") {
         return verifyMissingNavigationControl(page, target, activeOrigin, config, stepIndex);
@@ -481,6 +495,7 @@ export async function navigateConfiguredPreCheckinPage(
     if (!selected) return false;
     if (selected.terminalPath) return selected;
     if (readOnlyLinksOnly) {
+      if (historicalFormEntry && !await selected.locator.evaluate(element => element.tagName === 'A')) return false;
       const href = await selected.locator.getAttribute('href');
       if (!href) return false;
       let destination;
@@ -488,9 +503,21 @@ export async function navigateConfiguredPreCheckinPage(
       if (destination.origin !== activeOrigin || destination.pathname !== rule.expectedPath
         || destination.protocol !== 'https:' || destination.username || destination.password
         || destination.search || destination.hash) return false;
-      await page.goto(assertBookmarkNavigation(destination.href, allowedOrigins), {
-        waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs,
-      });
+      let writeObserved = false;
+      const matches = url => url.origin === activeOrigin;
+      const freeze = async route => {
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(route.request().method())) {
+          writeObserved = true; await route.abort('blockedbyclient');
+        } else await route.fallback();
+      };
+      if (historicalFormEntry) await page.route(matches, freeze);
+      try {
+        await page.goto(assertBookmarkNavigation(destination.href, allowedOrigins), {
+          waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs,
+        });
+        if (historicalFormEntry) await page.waitForTimeout(rule.afterClickWaitMs);
+        if (writeObserved) return false;
+      } finally { if (historicalFormEntry) await page.unroute(matches, freeze); }
     } else if (selected.allowHidden) {
       await selected.locator.evaluate((element) => element.click());
     } else {

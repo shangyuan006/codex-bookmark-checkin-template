@@ -25,8 +25,12 @@ export function resolveHealthPowerShell(config = {}, { env = process.env, platfo
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   let config = {};
-  try { config = JSON.parse(fs.readFileSync(path.join(root, 'config/config.json'), 'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw new Error('Health runtime configuration is unreadable'); }
+  // Bootstrap only: the health report must start even with invalid config.
+  // health-probes performs full runtime validation inside that report.
+  try {
+    const value = JSON.parse(fs.readFileSync(path.join(root, 'config/config.json'), 'utf8'));
+    if (value && typeof value === 'object' && !Array.isArray(value)) config = value;
+  } catch { /* The diagnostic script reports unreadable configuration without exposing its contents. */ }
   const shell = resolveHealthPowerShell(config);
   if (!shell) { process.stderr.write('PowerShell runtime is unavailable\n'); process.exitCode = 3; }
   else {

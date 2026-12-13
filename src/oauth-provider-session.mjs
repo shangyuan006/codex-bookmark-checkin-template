@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -341,7 +342,7 @@ async function main() {
   if (!requestedOrigin || !provider || !automationUserDataDir) {
     throw new Error("Usage: node src/oauth-provider-session.mjs <origin> <provider> --automation-user-data-dir <path>");
   }
-  const config = JSON.parse(await fs.readFile(path.join(rootDirectory, "config", "config.json"), "utf8"));
+  const config = await loadRuntimeConfig(rootDirectory);
   const origin = new URL(requestedOrigin).origin;
   const stageIndex = process.argv.indexOf("--diagnostic-stage");
   const stage = stageIndex >= 0 && origin === "https://agentrouter.org" && /linux\s*do/i.test(provider)

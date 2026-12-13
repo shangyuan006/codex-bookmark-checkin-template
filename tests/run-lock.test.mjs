@@ -67,4 +67,37 @@ test("PowerShell 超时清理仅删除匹配 PID 与启动时间的锁", { skip:
   await fs.access(lockPath);
   await invoke(4242, startedAt);
   await assert.rejects(fs.access(lockPath));
+
+  await fs.writeFile(lockPath, JSON.stringify({ pid: 4242, nonce: 'cleanup', processStartedAt: startedAt, cleanupRequired: true }));
+  await invoke(4242, startedAt);
+  assert.equal(JSON.parse(await fs.readFile(lockPath)).cleanupRequired, true);
+  await fs.mkdir(`${lockPath}.guard`);
+  const stale = new Date(Date.now() - 20000);
+  await fs.utimes(`${lockPath}.guard`, stale, stale);
+  await fs.writeFile(lockPath, '{broken');
+  await invoke(4242, startedAt);
+  assert.equal(await fs.readFile(lockPath, 'utf8'), '{broken');
+  await assert.rejects(fs.access(`${lockPath}.guard`));
+  await fs.mkdir(`${lockPath}.guard`);
+  await fs.writeFile(path.join(`${lockPath}.guard`, 'unexpected.txt'), 'preserve');
+  await fs.utimes(`${lockPath}.guard`, stale, stale);
+  await invoke(4242, startedAt);
+  assert.equal(await fs.readFile(path.join(`${lockPath}.guard`, 'unexpected.txt'), 'utf8'), 'preserve');
+  assert.equal(await fs.readFile(lockPath, 'utf8'), '{broken');
+});
+
+test('default process identity stays stable while injected inspection is never cached', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'run-lock-identity-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'run.lock');
+  const first = await acquireRunLock(file); await releaseRunLock(first);
+  const second = await acquireRunLock(file); await releaseRunLock(second);
+  assert.equal(first.owner.processStartedAt, second.owner.processStartedAt);
+  let inspections = 0;
+  const options = { pid: process.pid, inspectProcess: async () => {
+    inspections++; return { alive: true, startedAt };
+  } };
+  await releaseRunLock(await acquireRunLock(file, options));
+  await releaseRunLock(await acquireRunLock(file, options));
+  assert.equal(inspections, 2);
 });

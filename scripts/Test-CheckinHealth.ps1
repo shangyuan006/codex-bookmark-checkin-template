@@ -116,7 +116,27 @@ if (-not (Test-Path -LiteralPath $configPath)) {
     exit 2
 }
 
-$config = Get-Content -Raw -Encoding UTF8 -LiteralPath $configPath | ConvertFrom-Json
+try {
+    $configText = Get-Content -Raw -Encoding UTF8 -LiteralPath $configPath
+    if (-not $configText -or -not $configText.TrimStart().StartsWith('{')) { throw 'Invalid configuration root' }
+    $config = $configText | ConvertFrom-Json -ErrorAction Stop
+    if ($config -isnot [pscustomobject]) { throw 'Invalid configuration root' }
+} catch {
+    [ordered]@{
+        schemaVersion = 1
+        healthy = $false
+        reason = 'config_unreadable'
+        checkedAt = (Get-Date).ToString('o')
+        failedChecks = @('configReadable', 'runtimeConfigValid')
+        checks = [ordered]@{ configPresent = $true; configReadable = $false; runtimeConfigValid = $false }
+        configValidation = [ordered]@{
+            ok = $false
+            issues = @([ordered]@{ field = 'configuration'; code = 'config_unreadable'; severity = 'error' })
+        }
+        skippedChecks = @('configurationDependentChecks')
+    } | ConvertTo-Json -Depth 6
+    exit 2
+}
 $browserExecutable = if ($config.browserExecutable) { [string]$config.browserExecutable } else { [string]$config.chromeExecutable }
 $latestPath = Join-Path $root 'logs\latest.json'
 $manualAbandonPath = Join-Path $root 'tmp\manual-abandon.json'
@@ -146,7 +166,7 @@ $runValue = try {
 $schedulerScript = Join-Path $PSScriptRoot 'Start-UserScheduler.ps1'
 $watchdogScript = Join-Path $PSScriptRoot 'Ensure-UserScheduler.ps1'
 $processQueryAvailable = $true
-$processInventory = try { @(Get-CimInstance Win32_Process -ErrorAction Stop) }
+$processInventory = try { @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe' OR Name='powershell.exe'" -ErrorAction Stop) }
     catch { $processQueryAvailable = $false; @() }
 $schedulerCount = if ($processQueryAvailable) { @($processInventory | Where-Object {
     $_.Name -in @('pwsh.exe', 'powershell.exe') -and $_.CommandLine -like "*-File*$schedulerScript*"
@@ -186,15 +206,26 @@ $heartbeatFresh = $heartbeatTimestampValid -and $heartbeatAge -lt [timespan]::Fr
 
 $currentPlan = $null
 $currentPlanReadable = $false
+$runtimeIntegrity = $null
+$runtimeIntegrityReadable = $false
+$integrityExitCode = 1
+$configValidation = [pscustomobject]@{ ok = $false; issues = @('config_validation_unavailable') }
+$ocrModel = [pscustomobject]@{ ok = $false; code = 'ocr_model_unreadable' }
 try {
     $node = Resolve-CheckinNode $config
-    $currentPlanScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\current-plan.mjs'
-    $currentPlanOutput = @(& $node $currentPlanScript '--root' $root 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $currentPlanOutput.Count -gt 0) {
-        $currentPlan = ($currentPlanOutput -join [Environment]::NewLine) | ConvertFrom-Json
+    $probeOutput = @(& $node (Join-Path $PSScriptRoot '..\src\health-probes.mjs') '--root' $root 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $probeOutput.Count -gt 0) {
+        $probes = ($probeOutput -join [Environment]::NewLine) | ConvertFrom-Json
+        if ($probes.schemaVersion -ne 1) { throw 'invalid_health_probes' }
+        $currentPlan = $probes.currentPlan
         $currentPlanReadable = $null -ne $currentPlan.targetCount `
             -and $null -ne $currentPlan.identities `
             -and $null -ne $currentPlan.accountGroups
+        $runtimeIntegrity = $probes.runtimeIntegrity
+        $runtimeIntegrityReadable = $runtimeIntegrity.schemaVersion -eq 1 -and $null -ne $runtimeIntegrity.ok
+        $integrityExitCode = if ($runtimeIntegrity.ok -eq $true) { 0 } else { 1 }
+        if ($null -ne $probes.configValidation.ok) { $configValidation = $probes.configValidation }
+        if ($null -ne $probes.ocrModel.ok) { $ocrModel = $probes.ocrModel }
     }
 } catch {
     $currentPlan = $null
@@ -202,20 +233,6 @@ try {
 }
 
 $minimumTargets = [Math]::Max(1, [int]$config.minimumBookmarkTargetCount)
-$runtimeIntegrity = $null
-$runtimeIntegrityReadable = $false
-try {
-    $integrityScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\runtime-integrity.mjs'
-    $integrityOutput = @(& $node $integrityScript '--root' $root 2>$null)
-    $integrityExitCode = $LASTEXITCODE
-    if ($integrityOutput.Count -gt 0) {
-        $runtimeIntegrity = ($integrityOutput -join [Environment]::NewLine) | ConvertFrom-Json
-        $runtimeIntegrityReadable = $runtimeIntegrity.schemaVersion -eq 1 -and $null -ne $runtimeIntegrity.ok
-    }
-} catch {
-    $runtimeIntegrity = $null
-    $runtimeIntegrityReadable = $false
-}
 $latestPlannedTotal = if ($latest -and $null -ne $latest.plannedTotal) { [int]$latest.plannedTotal } else { 0 }
 $latestProcessedTotal = if ($latest -and $null -ne $latest.processedTotal) { [int]$latest.processedTotal } elseif ($latest) { @($latest.results).Count } else { 0 }
 $latestRunToday = $latest -and [string]$latest.runId -like "$(Get-Date -Format 'yyyyMMdd')-*"
@@ -476,14 +493,6 @@ $duplicateProfileGroups = @($allProfileEntries | Group-Object { $_.path.ToLowerI
     @($_.Group.origin | Sort-Object -Unique).Count -gt 1
 })
 $privatePermissions = Test-CheckinPrivatePermissions $root $config
-$configValidation = try {
-    $rawValidation = & (Resolve-CheckinNode $config) (Join-Path $PSScriptRoot '..\src\runtime-config.mjs') --root $root
-    ($rawValidation -join [Environment]::NewLine) | ConvertFrom-Json
-} catch { [pscustomobject]@{ ok = $false; issues = @('config_validation_unavailable') } }
-$ocrModel = try {
-    $rawModel = & (Resolve-CheckinNode $config) (Join-Path $PSScriptRoot '..\src\ocr-runtime.mjs') --root $root
-    ($rawModel -join [Environment]::NewLine) | ConvertFrom-Json
-} catch { [pscustomobject]@{ ok = $false; code = 'ocr_model_unreadable' } }
 $checks = [ordered]@{
     privateRuntimePermissions = [bool]$privatePermissions.ok
     runtimeConfigValid = [bool]$configValidation.ok
@@ -542,12 +551,15 @@ $healthy = $failedChecks.Count -eq 0 -and $unavailableChecks.Count -eq 0
     failedChecks = $failedChecks
     unavailableChecks = $unavailableChecks
     warnings = @(
+        if ($configValidation.configSourceState.configSourceDrift -eq $true) { 'config_source_drift' }
+        elseif ($configValidation.configSourceState.status -eq 'unreadable') { 'config_source_state_unreadable' }
         if (-not $scheduledTaskQueryAvailable) { 'scheduled_task_query_unavailable' }
         if (-not $processQueryAvailable) { 'process_query_unavailable' }
         if (-not $runKeyQueryAvailable) { 'scheduler_run_key_query_unavailable' }
     )
     privateRuntimePermissions = $privatePermissions
     configValidation = $configValidation
+    configSourceState = $configValidation.configSourceState
     ocrModel = $ocrModel
     schedule = [string]$config.schedule
     browser = [string]$config.browser

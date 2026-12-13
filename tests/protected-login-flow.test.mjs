@@ -151,14 +151,16 @@ function emptyChallengeLocator() {
 }
 
 function challengeFrame(url, box, click = async () => {}) {
+  const control = { click, dispose: async () => {} };
   return {
     url: () => url,
     frameElement: async () => ({ boundingBox: async () => box }),
     locator: selector => selector.startsWith('input') ? {
       count: async () => 1,
-      nth: () => ({ isVisible: async () => true, isEnabled: async () => true, click }),
+      nth: () => ({ isVisible: async () => true, isEnabled: async () => true,
+        elementHandle: async () => control, evaluate: async (_callback, original) => original === control, click }),
     } : emptyChallengeLocator(),
-    evaluate: async () => ({ resolvedState: false, checkboxReady: true, failed: false, loading: false }),
+    evaluate: async () => ({ resolvedState: false, checkboxReady: true, documentLoaded: true, failed: false, loading: false }),
   };
 }
 

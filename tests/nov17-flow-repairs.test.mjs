@@ -16,7 +16,7 @@ import { localRunDate } from '../src/retry-policy.mjs';
 
 const origin = 'https://retained.example', target = { origin, allowedOrigins: [origin] };
 const step = { url: origin + '/calendar', actionType: 'daily_checkin', actionTexts: ['签到'], actionTags: ['BUTTON'],
-  completedTexts: ['今日已签到'], acceptGenericCheckinState: false, dailyCheckin: true, waitMs: 500 };
+  completedTexts: ['今日已签到'], acceptGenericCheckinState: false, dailyCheckin: true, waitMs: 1000 };
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nov17-flow-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }));
@@ -35,7 +35,7 @@ function actionPage({ trialFails = 0, actualFails = false } = {}) {
   return { page, calls };
 }
 function samePageConfig(dir) {
-  return { automationUserDataDir: path.join(dir, 'profile'), submissionJournalPath: path.join(dir, 'journal.json'),
+  return { automationUserDataDir: path.join(dir, 'data/profile'), submissionJournalPath: path.join(dir, 'journal.json'),
     samePageManualCheckinRules: { [origin]: { browserMode: 'native', expectedPath: '/calendar',
       widgetSelector: '.verification', responseSelector: 'input[name=response]', sequentialActionType: 'daily_checkin',
       startActionBeforeChallenge: true, siteReplaysAfterChallenge: true } },
@@ -160,7 +160,7 @@ async function controlledFixture(t, config = visitConfig) {
   await fs.writeFile(bookmarksPath, JSON.stringify({ roots: { synced: { type: 'folder', name: 'Container', children: [
     { type: 'folder', name: 'Daily', children: [{ type: 'url', name: 'Fixture', url: origin + '/console' }] },
   ] } } }));
-  config = { ...config, bookmarksPath, mobileFolderNames: ['Container'], targetFolderNames: ['Daily'], automationUserDataDir: path.join(dir, 'profile') };
+  config = { ...config, bookmarksPath, mobileFolderNames: ['Container'], targetFolderNames: ['Daily'], automationUserDataDir: path.join(dir, 'data/profile') };
   await fs.writeFile(path.join(dir, 'config/config.json'), JSON.stringify(config));
   const state = { mode: 'native', controlledCheckin: true, windowReady: true, profile: config.automationUserDataDir,
     nativeDebugPort: 23456, launchMarker: 'a'.repeat(32), targetCount: 1, targets: [{ origin }] };

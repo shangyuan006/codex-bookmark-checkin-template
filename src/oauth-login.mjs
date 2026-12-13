@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -53,7 +54,7 @@ const sourceDirectory = path.dirname(fileURLToPath(import.meta.url));
 const rootDirectory = path.dirname(sourceDirectory);
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
-const config = JSON.parse(await fs.readFile(path.join(rootDirectory, "config", "config.json"), "utf8"));
+const config = await loadRuntimeConfig(rootDirectory);
 const requestedOrigin = process.argv[2];
 const provider = process.argv[3] || "LinuxDO";
 const loginUrlIndex = process.argv.indexOf("--login-url");

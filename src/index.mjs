@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { cleanupTemporaryFiles } from './temporary-file-cleanup.mjs';
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -258,6 +259,7 @@ try {
       selectedOrigins = filterAutomaticRetryOrigins(selectedOrigins, resumeBase.results);
     }
     await cleanupOldLogs(logsRoot, config.logRetentionDays);
+    await cleanupTemporaryFiles(rootDirectory, config.logRetentionDays);
     const runLog = await createRunLog(logsRoot, executionAttemptId);
     const runtimeCode = await captureRuntimeCode(rootDirectory);
     const startedAt = new Date();

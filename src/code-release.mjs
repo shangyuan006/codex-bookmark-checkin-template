@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -116,9 +117,7 @@ export async function assertNoManualSession(root) {
 
 async function acquireWrapperMutex(root) {
   if (process.platform!=='win32') return async()=>{};
-  const config = await fs.readFile(path.join(root,'config/config.json'),'utf8').then(JSON.parse).catch(error=>{
-    if(error.code==='ENOENT')return {};throw error;
-  });
+  const config = await loadRuntimeConfig(root, { optional: true });
   const name = config.runMutexName ?? 'Local\\CodexBookmarkCheckinRun';
   // The helper holds the same wrapper mutex through preflight/native stages,
   // not merely the later Node lock. No string interpolation of local values.

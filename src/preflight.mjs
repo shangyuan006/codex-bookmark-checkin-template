@@ -6,6 +6,7 @@ import { listBookmarkFolderCandidatesWithBackup, readBookmarkPlan, readBookmarkP
 import { discoverInstalledBrowsers, getBrowserDefinitions, normalizeBrowserChoice } from "./browser-platform.mjs";
 import { validateRuntimeConfig, validateRuntimePaths } from './runtime-config.mjs';
 import { inspectOcrModel } from './ocr-runtime.mjs';
+import { inspectConfigSourceState } from './config-source-state.mjs';
 
 const defaultRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rootIndex = process.argv.indexOf("--root");
@@ -320,6 +321,7 @@ console.log(JSON.stringify({
   browsers: browserReports.map(publicBrowserReport),
   checks,
   configValidation,
+  configSourceState: await inspectConfigSourceState(root),
   ocrModel: await inspectOcrModel(root),
   profiles,
   ...(configuredMultiSource ? {

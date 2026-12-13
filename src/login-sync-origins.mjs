@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +30,7 @@ export function selectSavedLoginSyncOrigins(explicitOrigins, targets, scope = nu
 const sourcePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && path.resolve(process.argv[1]) === sourcePath) {
   const rootDirectory = path.dirname(path.dirname(sourcePath));
-  const config = JSON.parse(await fs.readFile(path.join(rootDirectory, 'config', 'config.json'), 'utf8'));
+  const config = await loadRuntimeConfig(rootDirectory);
   const argv = process.argv.slice(2);
   if (argv.length && (argv.length !== 2 || argv[0] !== '--origins' || !argv[1])) throw new Error('Invalid saved-login sync arguments');
   const scope = argv.length ? argv[1].split(',') : null;

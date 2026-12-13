@@ -9,6 +9,16 @@ const execFileAsync = promisify(execFile);
 const START_TIME_TOLERANCE_MS = 5000;
 const INCOMPLETE_LOCK_GRACE_MS = 5000;
 const GUARD_STALE_MS = 10000;
+let ownProcessIdentity;
+
+function currentProcessIdentity() {
+  // Share the in-flight lookup as well as its result. Custom PID/inspection
+  // options deliberately bypass this cache for process-reuse and fault tests.
+  return ownProcessIdentity ??= inspectProcessIdentity(process.pid).then(identity => ({
+    alive: true,
+    startedAt: identity?.startedAt ?? new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
+  }));
+}
 
 function validPid(value) {
   return Number.isSafeInteger(Number(value)) && Number(value) > 0;
@@ -118,7 +128,8 @@ export async function acquireRunLock(lockPath, options = {}) {
   const inspectProcess = options.inspectProcess ?? inspectProcessIdentity;
   const now = options.now ?? (() => Date.now());
   const pid = Number(options.pid ?? process.pid);
-  const ownIdentity = await inspectProcess(pid);
+  const ownIdentity = options.inspectProcess === undefined && options.pid === undefined
+    ? await currentProcessIdentity() : await inspectProcess(pid);
   const owner = {
     version: 1,
     pid,

@@ -1,7 +1,9 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { connectOverCdpWithRetry } from './native-cdp.mjs';
 import { continueOAuthProviderReturn } from './oauth-provider-return.mjs';
 import { waitForOAuthTargetReturn, waitForOAuthTargetSession } from './oauth-target-completion.mjs';
 import { recordOAuthHandoffCompletion } from './oauth-handoff-identity.mjs';
@@ -124,14 +126,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === source) {
       || flags.some(flag => flag !== '--show-window')) throw new Error('Invalid continuation scope');
     const root = path.dirname(path.dirname(source));
     lease = await acquireRunLock(path.join(root, 'tmp/agentrouter-native-continuation.lock'));
-    const config = JSON.parse(await fs.readFile(path.join(root, 'config/config.json'), 'utf8'));
+    const config = await loadRuntimeConfig(root);
     const state = JSON.parse(await fs.readFile(path.join(root, 'tmp/agentrouter-manual-state.json'), 'utf8'));
     const accounts = getConfiguredReauthAccounts({ origin: 'https://agentrouter.org', candidates: ['https://agentrouter.org'] }, config)
       .filter(account => account.accountKey === accountKey && account.provider === 'LinuxDO');
     if (accounts.length !== 1 || state.accountKey !== accountKey || state.stage !== 'agentrouter'
       || state.nativeDebugPort !== port
       || path.resolve(root, state.profile).toLowerCase() !== path.resolve(root, accounts[0].automationUserDataDir).toLowerCase()) throw new Error('Continuation identity mismatch');
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 10_000 });
+    browser = await connectOverCdpWithRetry(chromium, port, { timeoutMs: 10_000 });
     if (browser.contexts().length !== 1) throw new Error('Native context not unique');
     if (flags.includes('--show-window')) {
       const page = browser.contexts()[0].pages().filter(page => {

@@ -109,6 +109,7 @@ test('production wrapper reconciles a deleted target before preflight and consum
   try {
     for (const folder of ['src', 'scripts', 'config', 'logs', 'tmp']) await fs.mkdir(path.join(dir, folder));
     await fs.cp(path.join(root, 'src'), path.join(dir, 'src'), { recursive: true });
+    await fs.cp(path.join(root, 'shared'), path.join(dir, 'shared'), { recursive: true });
     const deps = ['CheckinContract.generated', 'Run-Checkin', 'Resolve-Runtime', 'RunLock', 'ManualVerification',
       'ResultContract', 'ManualAbandonment', 'NativeFallbackPolicy', 'PreflightScope', 'CheckinCycle', 'TaskRetryPolicy', 'TaskRuntimeBudget', 'CheckinExecutionReport'];
     for (const name of deps) await fs.copyFile(path.join(root, 'scripts', `${name}.ps1`), path.join(dir, 'scripts', `${name}.ps1`));

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { evidenceBinding } from './checkin-evidence.mjs';
 import { piggoBusinessDate, piggoCalendarRule } from './piggo-calendar.mjs';
+import { nativeReplayChallengeKey } from './sequential-verification-recovery.mjs';
 
 // Deliberately limited to the reviewed calendar contract. Other readers must
 // prove their account/day semantics before they can opt into this mechanism.
@@ -13,6 +14,22 @@ export function unsignedRecoveryPolicy(target, config = {}) {
     throw new Error('Unsigned recovery requires a reviewed private account/day reader');
   }
   return raw.actionType === (target.actionType ?? 'checkin') ? raw : null;
+}
+
+export function verificationSessionRecoveryPolicy(target, config = {}) {
+  const samePage = config.samePageManualCheckinRules?.[target.origin], raw = samePage?.verificationSessionRecovery;
+  if (!raw || raw.enabled === false) return null;
+  const steps = config.sequentialActionRules?.[target.origin]?.steps;
+  if (raw.enabled !== true || Object.keys(raw).some(key => !['enabled', 'minDocumentAgeMs'].includes(key))
+    || !Number.isInteger(raw.minDocumentAgeMs) || raw.minDocumentAgeMs < 60_000 || raw.minDocumentAgeMs > 86_400_000
+    || !unsignedRecoveryPolicy(target, config) || !nativeReplayChallengeKey(target, config) || samePage.browserMode !== 'native'
+    || samePage.startActionBeforeChallenge !== true || samePage.siteReplaysAfterChallenge !== true
+    || samePage.nativeClickChallenge !== true || !['auto', 'cloudflare'].includes(samePage.verificationProvider ?? 'cloudflare')
+    || steps?.length !== 1 || steps[0].dailyCheckin !== true || steps[0].actionType !== target.actionType
+    || new URL(steps[0].url).href !== target.origin + samePage.expectedPath) {
+    throw new Error('Verification session recovery requires one reviewed native calendar GET rule');
+  }
+  return raw;
 }
 
 export function unsignedRecoveryReceipt(result, target, config, profileBinding, now) {

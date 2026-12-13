@@ -13,6 +13,7 @@ const tmpRoot = path.join(root, "tmp");
 const reporter = path.join(root, "scripts", "Submit-UnifiedCheckinReport.ps1");
 const abandonmentHelper = path.join(root, "scripts", "ManualAbandonment.ps1");
 const resultContractHelper = path.join(root, "scripts", "ResultContract.ps1");
+const quotePowerShell = value => `'${value.replaceAll("'", "''")}'`;
 
 async function previewReport(report, runnerStatus = "completed", abandonedOrigins = []) {
   await fs.mkdir(tmpRoot, { recursive: true });
@@ -47,10 +48,8 @@ async function previewReport(report, runnerStatus = "completed", abandonedOrigin
     await fs.writeFile(reportPath, JSON.stringify(report), "utf8");
     const { stdout } = await execFileAsync(powershellExecutable, [
       "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-      "-File", fixtureReporter,
-      "-RunnerStatus", runnerStatus,
-      "-ReportPath", reportPath,
-      "-Preview",
+      "-Command", `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
+        & ${quotePowerShell(fixtureReporter)} -RunnerStatus ${quotePowerShell(runnerStatus)} -ReportPath ${quotePowerShell(reportPath)} -Preview`,
     ], { cwd: root, encoding: "utf8" });
     return JSON.parse(stdout.trim());
   } finally {

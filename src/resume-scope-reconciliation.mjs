@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,7 +124,7 @@ export function reconcileManualScope(document, plan, config = {}, now = new Date
 export async function prepareScopedResume(root, { now = new Date() } = {}) {
   const lease = await acquireRunLock(path.join(root, 'tmp', 'run.lock'));
   try {
-    const config = JSON.parse(await fs.readFile(path.join(root, 'config', 'config.json'), 'utf8'));
+    const config = await loadRuntimeConfig(root);
     const plan = await readEffectiveBookmarkPlan(config.bookmarksPath, config, path.join(root, 'data', 'last-valid-bookmark-plan.json'));
     const latest = await fs.readFile(path.join(root, 'logs', 'latest.json'), 'utf8').then(JSON.parse).catch(error => {
       if (error.code === 'ENOENT') return null;

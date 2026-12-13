@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -111,7 +112,7 @@ export async function generateStatusPage(root,{includeProfiles=false}={}){
   const [report,handoff,verification,abandonment]=await Promise.all(['logs/latest.json','tmp/manual-handoff.json','tmp/manual-verification.json','tmp/manual-abandon.json'].map(file=>json(path.join(root,file))));
   const profiles=[];
   if(includeProfiles){
-    const config=await json(path.join(root,'config/config.json'));
+    const config = await loadRuntimeConfig(root, { optional: true });
     const data=path.resolve(root,'data')+path.sep;
     const dirs=[config.automationUserDataDir,...(config.agentrouterAccounts??[]).map(a=>a.automationUserDataDir),...(config.nativeChallengePreflight??[]).map(r=>r.automationUserDataDir)].filter(Boolean);
     for(const dir of new Set(dirs.map(dir=>path.resolve(root,dir)))){

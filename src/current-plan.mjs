@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -102,7 +103,7 @@ export function buildCurrentPlan(plan, config = {}) {
 
 export async function loadCurrentPlan(rootDirectory = defaultRootDirectory) {
   const root = path.resolve(rootDirectory);
-  const config = JSON.parse(await fs.readFile(path.join(root, "config", "config.json"), "utf8"));
+  const config = await loadRuntimeConfig(root);
   const plan = await readEffectiveBookmarkPlan(
     config.bookmarksPath,
     config,

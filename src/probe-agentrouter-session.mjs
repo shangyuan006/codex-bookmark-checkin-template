@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ function print(status) {
 
 try {
   const origin = new URL(originArgument).origin;
-  const config = JSON.parse(await fs.readFile(path.join(rootDirectory, "config", "config.json"), "utf8"));
+  const config = await loadRuntimeConfig(rootDirectory);
   const rawRule = config.reauthCheckinRules?.[origin];
   const target = {
     origin,

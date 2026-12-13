@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,7 +22,7 @@ let status = "needs_attention";
 let page = null;
 try {
   diagnostics.checkpoint('navigation');
-  const config = JSON.parse(fs.readFileSync(path.join(rootDirectory, "config", "config.json"), "utf8"));
+  const config = await loadRuntimeConfig(rootDirectory);
   browser = await connectOverCdpWithRetry(chromium, port, {
     timeoutMs: 15000, attemptTimeoutMs: 2000, retryDelayMs: 500,
   });

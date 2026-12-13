@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { validateRuntimeConfig, loadRuntimeConfig, validateRuntimePaths } from '../src/runtime-config.mjs';
+import { recordConfigGeneration, inspectConfigSourceState } from '../src/config-source-state.mjs';
 
 test('defaults and public rules share the schema; diagnostics contain no values',async()=>{
   for (const file of ['defaults.json','site-rules.public.json']) {
@@ -65,4 +66,43 @@ test('preflight rejects false and null configuration instead of treating it as a
     assert.equal(report.configValidation.ok,false);assert.equal(report.checks.runtimeConfigValid,false);assert.equal(report.ready,false);
     assert.doesNotMatch(JSON.stringify(report.configValidation),/PRIVATE|private\.example/);
   }
+});
+
+test('source diagnostics detect both local edits and direct runtime edits without changing either file', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'config-sources-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const dir of ['config', 'setup']) await fs.mkdir(path.join(root, dir));
+  for (const name of ['config/defaults.json', 'config/site-rules.public.json', 'setup/answers.json', 'config/config.json']) {
+    await fs.writeFile(path.join(root, name), '{}');
+  }
+  assert.equal((await inspectConfigSourceState(root)).status, 'untracked');
+  await recordConfigGeneration(root);
+  assert.equal((await inspectConfigSourceState(root)).status, 'matching');
+  await fs.writeFile(path.join(root, 'config/config.local.json'), '{"checkinMessage":"PRIVATE_MESSAGE"}');
+  const drift = await inspectConfigSourceState(root);
+  assert.equal(drift.sourceChanged, true); assert.equal(drift.runtimeChanged, false);
+  assert.doesNotMatch(JSON.stringify(drift), /PRIVATE_MESSAGE/);
+  assert.equal(await fs.readFile(path.join(root, 'config/config.json'), 'utf8'), '{}');
+  await recordConfigGeneration(root);
+  await fs.writeFile(path.join(root, 'config/config.json'), '{"retryCount":3}');
+  assert.equal((await inspectConfigSourceState(root)).runtimeChanged, true);
+  await fs.writeFile(path.join(root, 'config/config.generated.local.json'), '{bad');
+  assert.equal((await inspectConfigSourceState(root)).status, 'unreadable');
+});
+
+test('generation fingerprints the source snapshot actually used and reports missing tracked inputs', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'config-snapshot-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const dir of ['config', 'setup']) await fs.mkdir(path.join(root, dir));
+  const documents = { 'config/defaults.json': {}, 'config/site-rules.public.json': {},
+    'setup/answers.json': {}, 'config/config.local.json': {} };
+  for (const name of Object.keys(documents)) await fs.writeFile(path.join(root, name), '{}');
+  await fs.writeFile(path.join(root, 'config/config.json'), '{}');
+  // A source changed after generation read it, before metadata was recorded.
+  await fs.writeFile(path.join(root, 'config/config.local.json'), '{"retryCount":2}');
+  await recordConfigGeneration(root, { documents });
+  assert.equal((await inspectConfigSourceState(root)).sourceChanged, true);
+  await recordConfigGeneration(root);
+  await fs.unlink(path.join(root, 'setup/answers.json'));
+  assert.equal((await inspectConfigSourceState(root)).status, 'unreadable');
 });

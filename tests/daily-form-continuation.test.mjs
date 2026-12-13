@@ -4,11 +4,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { inspectConfiguredDailyUnsignedForm, inspectConfiguredFormCompletion, getConfiguredPreCheckinNavigationRule } from "../src/pre-checkin-navigation.mjs";
+import { inspectConfiguredDailyUnsignedForm, inspectConfiguredFormCompletion, getConfiguredPreCheckinNavigationRule, navigateConfiguredPreCheckinPage } from "../src/pre-checkin-navigation.mjs";
 import { processCandidate, waitForConfirmedCheckinState } from "../src/browser.mjs";
-import { createSubmissionScope, readSubmissionJournal, runWithSubmissionJournal, SUBMISSION_SCOPE } from "../src/submission-guard.mjs";
+import { createSubmissionScope, readSubmissionJournal, runWithSubmissionJournal, SUBMISSION_SCOPE, attachSubmissionScope } from "../src/submission-guard.mjs";
 import { bindSuccessEvidence, successEvidence } from "../src/checkin-evidence.mjs";
 import { readCloudflareFrameEvidence } from "../src/challenge-frame-state.mjs";
+import { runConfiguredDailyFormCheckin } from "../src/daily-form-checkin.mjs";
 
 const target = { origin: "https://form.example", candidates: ["https://form.example/"] };
 const form = { visibleSelectors: ["#track", "#handle"], nonEmptyValueSelectors: ["input[name=daily-token]"],
@@ -152,6 +153,115 @@ const turnstileConfig = { ...config, preCheckinNavigationRules: { [target.origin
     nonEmptyValueSelectors: ['input[name=sign_token]', 'input[name=sign_submit]'],
     emptyValueSelectors: ['input[name=cf-turnstile-response]'], actionText: '提交签到', pendingChallenge: 'turnstile' },
 } } };
+
+test('offline retained form prepares only historical isolation during explicit execution', {
+  skip: process.env.CHECKIN_BROWSER_FIXTURES !== '1', timeout: 60000,
+}, async t => {
+  const { chromium } = createRequire(import.meta.url)('playwright-core');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'historical-form-'));
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  t.after(async () => { await browser.close(); await fs.rm(root, { recursive: true, force: true }); });
+  for (const scenario of ['historical', 'current', 'read_only', 'observer']) {
+    const page = await browser.newPage(), now = new Date(); let gets = 0, posts = 0, entryClicks = 0;
+    const active = { ...turnstileConfig, navigationTimeoutMs: 5000, checkinStateWaitMs: 1000,
+      submissionJournalPath: path.join(root, scenario + '.json'),
+      prepareDailyFormReadiness: scenario !== 'observer', checkinReadOnly: scenario === 'read_only',
+      preCheckinNavigationRules: { [target.origin]: { ...turnstileConfig.preCheckinNavigationRules[target.origin],
+        steps: [{ selector: 'a.entry,button.entry' }], terminalRequireAuthenticatedPage: true,
+        terminalMissingControlPaths: ['/'], waitMs: 100, afterClickWaitMs: 1 } } };
+    await page.route('**/*', async route => {
+      const request = route.request(), url = new URL(request.url());
+      assert.equal(url.origin, target.origin);
+      if (request.method() === 'POST') { posts++; return route.fulfill({ json: { ok: true } }); }
+      if (url.pathname === '/entry-click') { entryClicks++; return route.fulfill({ body: '' }); }
+      if (url.pathname === '/daily.php') gets++;
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: url.pathname === '/'
+        ? '<a href="/logout.php">退出</a><a class="entry" href="/daily.php" onclick="fetch(\'/entry-click\')">签到赚魔力</a>'
+        : `<a href="/logout.php">退出</a><form method="post" action="/submit" onsubmit="event.preventDefault();
+          fetch('/submit',{method:'POST'}).then(()=>{this.remove();document.body.insertAdjacentHTML('beforeend','<p>连续签到 12 天，获得 100 魔力</p>')});">
+          <input type="hidden" name="sign_token" value="fixture"><input type="hidden" name="sign_submit" value="1">
+          <input type="hidden" name="cf-turnstile-response" value="fixture"><button type="submit">提交签到</button></form>` });
+    });
+    await page.goto(target.origin + '/');
+    await createSubmissionScope(active.submissionJournalPath, target, active,
+      { now: () => new Date(now.getTime() - (scenario === 'current' ? 1000 : 86400000)) }).begin();
+    const before = structuredClone((await readSubmissionJournal(active.submissionJournalPath)).entries[0]);
+    const result = await runWithSubmissionJournal(active.submissionJournalPath, target, active, async runtime => {
+      attachSubmissionScope(page, runtime[SUBMISSION_SCOPE]);
+      return runConfiguredDailyFormCheckin(page, target, runtime, { waitMs: 20, retainedOnly: true });
+    });
+    assert.equal(gets, scenario === 'historical' ? 1 : 0); assert.equal(posts, scenario === 'historical' ? 1 : 0);
+    assert.equal(entryClicks, 0, 'GET preparation must not execute the entry onclick');
+    const entries = (await readSubmissionJournal(active.submissionJournalPath)).entries;
+    if (scenario === 'historical') {
+      assert.equal(result.status, 'signed'); assert.equal(entries.length, 2);
+      assert.deepEqual(entries[0], before); assert.equal(entries[1].state, 'confirmed');
+    } else { assert.equal(result.failureCode, 'submission_quarantined'); assert.equal(entries.length, 1); }
+    await page.close();
+  }
+});
+
+test('historical GET preparation rejects unauthenticated, ambiguous or unsafe entries and blocks writes', {
+  skip: process.env.CHECKIN_BROWSER_FIXTURES !== '1', timeout: 60000,
+}, async t => {
+  const { chromium } = createRequire(import.meta.url)('playwright-core');
+  const browser = await chromium.launch({ channel: 'msedge', headless: true }); t.after(() => browser.close());
+  for (const scenario of ['password', 'challenge', 'no_session', 'button', 'multiple', 'query', 'foreign', 'write']) {
+    const page = await browser.newPage(); let gets = 0, posts = 0;
+    const active = { ...turnstileConfig, checkinReadOnly: true, prepareDailyFormReadiness: true, navigationTimeoutMs: 5000,
+      preCheckinNavigationRules: { [target.origin]: { ...turnstileConfig.preCheckinNavigationRules[target.origin],
+        steps: [{ selector: '.entry' }], terminalRequireAuthenticatedPage: true,
+        terminalMissingControlPaths: ['/'], waitMs: 50, afterClickWaitMs: 50 } } };
+    await page.route('**/*', route => {
+      const request = route.request(), url = new URL(request.url());
+      if (request.method() === 'POST') { posts++; return route.fulfill({ json: {} }); }
+      if (url.pathname === '/daily.php') gets++;
+      const entry = scenario === 'button' ? '<button class="entry">签到赚魔力</button>'
+        : `<a class="entry" href="${scenario === 'foreign' ? 'https://other.example' : ''}/daily.php${scenario === 'query' ? '?x=1' : ''}">签到赚魔力</a>`;
+      return route.fulfill({ contentType: 'text/html', body: url.pathname === '/'
+        ? `${scenario === 'no_session' ? '' : '<a href="/logout.php">Logout</a>'}${entry}${scenario === 'multiple' ? entry : ''}
+          ${scenario === 'password' ? '<input type="password">' : ''}${scenario === 'challenge' ? '<div class="cf-turnstile">Verify</div>' : ''}`
+        : `<a href="/logout.php">Logout</a>${scenario === 'write' ? '<script>fetch("/unexpected",{method:"POST"})</script>' : ''}` });
+    });
+    await page.goto(target.origin + '/');
+    const result = await navigateConfiguredPreCheckinPage(page, target, target.origin, active,
+      { readOnlyLinksOnly: true }).catch(() => false);
+    assert.notEqual(result, true, scenario); assert.equal(gets, scenario === 'write' ? 1 : 0, scenario);
+    assert.equal(posts, 0, scenario); await page.close();
+  }
+});
+
+for (const changeAt of [2, 3, 4]) {
+  for (const throws of [false, true]) {
+    test(`retained daily form stops when its document changes during snapshot ${changeAt}, throws=${throws}`, async () => {
+      let snapshots = 0, retained = true, clicks = 0, disposed = 0;
+      const handle = { click: async ({ trial } = {}) => { if (!trial) clicks++; },
+        evaluate: async () => true, dispose: async () => {} };
+      const action = { isVisible: async () => true, isEnabled: async () => true, elementHandle: async () => handle };
+      const page = { url: () => target.origin + '/daily.php', frames: () => [], isClosed: () => false,
+        evaluateHandle: async () => ({ evaluate: async () => retained, dispose: async () => { disposed++; } }),
+        evaluate: async (_fn, argument) => {
+          if (!argument?.visibleSelectors) return false;
+          if (++snapshots === changeAt) {
+            retained = false;
+            if (throws) throw new Error('Execution context was destroyed, PRIVATE_FIXTURE');
+          }
+          return { ...snapshot, verifiedTurnstile: true, actionIndex: 0, pendingActionReady: true };
+        },
+        locator: () => ({ nth: () => action }),
+        waitForLoadState: async () => {}, waitForTimeout: async () => {},
+        goto: () => assert.fail('must not navigate a replaced form'),
+      };
+      const result = await runConfiguredDailyFormCheckin(page, target, turnstileConfig, { waitMs: 1000 });
+      assert.equal(result.failureCode, 'daily_form_page_changed');
+      assert.equal(result.formDiagnostics.samePage, false);
+      assert.equal(result.submissionAttempted, false);
+      assert.equal(result.actionAttempted, false);
+      assert.equal(clicks, 0); assert.equal(disposed, 1);
+      assert.doesNotMatch(JSON.stringify(result), /PRIVATE_FIXTURE/);
+    });
+  }
+}
 
 test('pending Turnstile proves only unsigned readiness for one explicitly bound unresolved frame', async () => {
   for (const scenario of [

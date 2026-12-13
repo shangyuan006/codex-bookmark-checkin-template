@@ -19,10 +19,13 @@ export function configuredRetainedLoginRule(target, config = {}) {
   const rule = config.retainedLoginRules?.[target.origin];
   if (!rule || rule.enabled === false) return null;
   const keys = ['enabled', 'kind', 'loginPath', 'returnPath', 'formSelector', 'usernameSelector',
-    'passwordSelector', 'submitText', 'sessionPath', 'challengeSelector', 'waitMs'];
+    'passwordSelector', 'submitText', 'sessionPath', 'challengeSelector', 'waitMs', 'postLoginPath'];
   if (rule.enabled !== true || rule.kind !== 'password_form' || Object.keys(rule).some(key => !keys.includes(key))
     || !['loginPath', 'returnPath', 'sessionPath'].every(key => exactPath(rule[key]))
     || rule.loginPath === rule.returnPath || config.samePageManualCheckinRules?.[target.origin]?.expectedPath !== rule.returnPath
+    || rule.postLoginPath != null && (!exactPath(rule.postLoginPath) || rule.postLoginPath === rule.loginPath
+      || rule.postLoginPath === rule.returnPath || new URL(rule.postLoginPath, target.origin).pathname !== rule.postLoginPath
+      || new URL(rule.postLoginPath, target.origin).origin !== target.origin)
     || !['formSelector', 'usernameSelector', 'passwordSelector', 'submitText', 'challengeSelector']
       .every(key => typeof rule[key] === 'string' && rule[key].trim() && rule[key].length <= 300)
     || new URL(target.origin).protocol !== 'https:') throw new Error('Invalid private retained login rule');
@@ -84,13 +87,16 @@ export async function loginRetainedPage(page, target, config, credential, { now 
     || typeof credential.password !== 'string' || !credential.password || credential.password.length > 1024) return result('credential_missing');
   const form = page.locator(rule.formSelector), password = form.locator(rule.passwordSelector);
   let attempted = false, filled = false, sessionConfirmed = false, accountMismatch = false, attemptStartedAt = Infinity;
+  let returnNavigationStarted = false;
   const observe = async response => {
     try {
       const url = new URL(response.url()), request = response.request();
       if (!attempted || url.origin !== target.origin || url.pathname !== rule.sessionPath
         || request.method() !== 'GET' || request.frame() !== page.mainFrame() || response.status() !== 200
         || response.fromServiceWorker?.() === true || request.timing().startTime < attemptStartedAt) return;
+      const observedAttempt = attemptStartedAt;
       const body = await response.json(), user = body?.data?.user;
+      if (observedAttempt !== attemptStartedAt || request.timing().startTime < attemptStartedAt) return;
       if (body?.code === 0 && Number.isSafeInteger(user?.id) && user.id > 0) {
         sessionConfirmed = user.username === credential.username;
         accountMismatch ||= !sessionConfirmed;
@@ -116,6 +122,24 @@ export async function loginRetainedPage(page, target, config, credential, { now 
       if (url.origin !== target.origin) return result('login_unconfirmed', true);
       if (sessionConfirmed && url.pathname === rule.returnPath
         && await page.locator('input[type=password]:visible').count() === 0) return result('logged_in', true);
+      if (sessionConfirmed && rule.postLoginPath && url.pathname === rule.postLoginPath && !url.search && !url.hash
+        && !returnNavigationStarted) {
+        const ready = await page.evaluate(challengeSelector => document.readyState === 'complete'
+          && ![...document.querySelectorAll(`input[type=password], ${challengeSelector}`)].some(element => {
+            const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+            return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+          }), rule.challengeSelector);
+        if (ready && page.url() === url.href) {
+          returnNavigationStarted = true;
+          // A successful login can land on a reviewed home route. Reconfirm
+          // the account from the destination's own fresh GET after navigating.
+          sessionConfirmed = false; attemptStartedAt = Date.now();
+          await page.goto(new URL(rule.returnPath, target.origin).href, {
+            waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - Date.now()),
+          });
+          continue;
+        }
+      }
       if (url.pathname === rule.loginPath) {
         // The successful submit can replace this document between URL and DOM
         // reads. Do not wait on form locators that belong to the old document.

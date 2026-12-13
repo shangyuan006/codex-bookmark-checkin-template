@@ -70,7 +70,9 @@ test('native daily form keeps one document through delayed readiness, verificati
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body: url.pathname === '/daily.php'
       ? formHtml : '<a href="/logout.php">退出</a><a href="/daily.php">做种会员签到处</a>' });
   });
-  await page.goto(origin);
+  // The native handoff already retains the form document. A protected read-only
+  // pass must not navigate from home just to manufacture fresh unsigned proof.
+  await page.goto(origin + '/daily.php');
   await guardPageSubmissions(page, target, null, { readOnly: () => active.checkinReadOnly === true });
   const phases = [];
   const result = await runWithSubmissionJournal(file, target, config, async cfg => {
@@ -78,7 +80,7 @@ test('native daily form keeps one document through delayed readiness, verificati
     attachSubmissionScope(page, cfg[SUBMISSION_SCOPE]);
     return runConfiguredDailyFormCheckin(page, target, cfg, { waitMs: 3000 });
   });
-  assert.equal(result.status, 'signed'); assert.deepEqual(phases, [true,false]);
+  assert.equal(result.status, 'signed', JSON.stringify(result)); assert.deepEqual(phases, [true,false]);
   assert.equal(result.evidence.source, 'page_text');
   assert.equal(result.formDiagnostics.submitted, true);
   assert.equal(formLoads, 1); assert.equal(posts, 1);

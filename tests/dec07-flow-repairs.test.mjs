@@ -159,6 +159,7 @@ test('422 and CF error history survives a zero-request reconnect without releasi
   const result = { status: 'needs_attention', failureCode: 'submission_quarantined', reason: '提交受保护', sessionDiagnostics: history,
     submissionObservation: { status: 'unconfirmed', failureCode: 'same_page_completion_unconfirmed', readiness: { widgetPresent: false } } };
   assert.match(resultDisplayReason(result), /HTTP 422.*600010.*读取失败.*当前未显示验证组件/);
+  assert.match(resultDisplayReason(result), /控制台记录 Cloudflare 错误码/);
   assert.doesNotMatch(JSON.stringify(history), /secret/); assert.equal((await scope.pending()).length, 1);
   await assert.rejects(createSubmissionScope(path.join(root, 'journal.json'), { origin }, {}).begin());
   const login = { ...result, submissionObservation: { status: 'login_required', readiness: { pageStatus: 'login_required' } } };

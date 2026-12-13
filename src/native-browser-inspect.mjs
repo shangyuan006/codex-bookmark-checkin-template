@@ -263,7 +263,8 @@ async function inspectWithPlaywright() {
     await page.route(terminalMatches, terminalHandler);
     try {
       const result = await runWithSubmissionJournal(config.submissionJournalPath, target,
-      { ...config, checkinReadOnly: inspectionMode === 'verify-daily-form' }, async active => {
+      { ...config, checkinReadOnly: inspectionMode === 'verify-daily-form',
+        prepareDailyFormReadiness: inspectionMode === 'execute-daily-form' && !continuationOnly }, async active => {
         activeConfig = active;
         attachSubmissionScope(page, active[SUBMISSION_SCOPE]);
         return runConfiguredDailyFormCheckin(page, target, active, {

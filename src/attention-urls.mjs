@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -282,8 +283,7 @@ export function parseAttentionArguments(argv) {
 }
 
 export async function loadAttentionHandoff(rootDirectory, argv = []) {
-  const configPath = path.join(rootDirectory, "config", "config.json");
-  const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+  const config = await loadRuntimeConfig(rootDirectory);
   // Manual handoff must use the live bookmark file. A backup can contain a URL
   // that the user has already replaced, so failure here is intentionally fatal.
   const plan = await readBookmarkPlan(config.bookmarksPath, config);

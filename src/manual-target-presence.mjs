@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
@@ -6,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { atomicWriteJson } from './security.mjs';
 import { classifyOAuthFlowPage } from './oauth-target-state.mjs';
 import { readPassiveTargetIds } from './passive-target-registry.mjs';
+import { readLoopbackCdpTargets } from './native-cdp.mjs';
 
 export function countManualTargetPages(pages, targets, { provider, socialProvider, providerLoginSubmitted = false,
   excludedTargetIds = new Set() } = {}) {
@@ -115,7 +117,7 @@ export async function startManualPresenceServer(root, identity, port, { agentrou
         body += part; if (body.length > 4096) throw new Error('Invalid presence size');
       }
       const state = JSON.parse(await fs.readFile(statePath, 'utf8'));
-      const config = agentrouter ? JSON.parse(await fs.readFile(path.join(root, 'config/config.json'), 'utf8')) : null;
+      const config = agentrouter ? await loadRuntimeConfig(root) : null;
       const account = agentrouter ? config.agentrouterAccounts?.find(a => (a.accountKey ?? a.accountId ?? a.id) === state.accountKey) : null;
       if (agentrouter && !account) throw new Error('Invalid account');
       const targets = agentrouter ? [{ origin: account.origin }] : state.targets;
@@ -143,7 +145,7 @@ const source = fileURLToPath(import.meta.url);
 export async function inspectManualSessionPresence(root, kind, identity, { now = new Date(), fetchImpl = fetch } = {}) {
   try {
     if (!['ordinary', 'agentrouter'].includes(kind)) throw new Error('Invalid scope');
-    const config = JSON.parse(await fs.readFile(path.join(root, 'config/config.json'), 'utf8'));
+    const config = await loadRuntimeConfig(root);
     const statePath = path.join(root, 'tmp', kind === 'ordinary' ? 'manual-session.json' : 'agentrouter-manual-state.json');
     const state = JSON.parse(await fs.readFile(statePath, 'utf8'));
     const marker = state.sessionId ?? state.launchMarker;
@@ -154,9 +156,7 @@ export async function inspectManualSessionPresence(root, kind, identity, { now =
     let result;
     if (Number.isInteger(state.nativeDebugPort) && state.nativeDebugPort >= 1024 && state.nativeDebugPort <= 65535) {
       try {
-        const response = await fetchImpl(`http://127.0.0.1:${state.nativeDebugPort}/json/list`, { redirect: 'error', signal: AbortSignal.timeout(3000) });
-        if (!response.ok) throw new Error('Inventory unavailable');
-        const tabs = await response.json();
+        const tabs = await readLoopbackCdpTargets(state.nativeDebugPort, { fetchImpl, timeoutMs: 3000 });
         if (!Array.isArray(tabs) || tabs.length > 1000) throw new Error('Inventory invalid');
         const excludedTargetIds = await readPassiveTargetIds(root, tabs, state, identity, now);
         result = { reason: 'ready', counts: countManualTargetPages(tabs.filter(t => t.type === 'page').map(t => ({ url: () => t.url, targetId: t.id })), targets,
@@ -193,7 +193,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === source) {
   if (mode === '--serve') await startManualPresenceServer(root, identity, Number(port));
   else if (mode === '--serve-agentrouter') await startManualPresenceServer(root, identity, Number(port), { agentrouter: true });
   else if (mode === '--prepare-agentrouter') {
-    const config = JSON.parse(await fs.readFile(path.join(root, 'config/config.json'), 'utf8'));
+    const config = await loadRuntimeConfig(root);
     const matches = config.agentrouterAccounts?.filter(a => (a.accountKey ?? a.accountId ?? a.id) === accountKey) ?? [];
     if (matches.length !== 1 || !['provider', 'agentrouter'].includes(stage)) throw new Error('Invalid account scope');
     const account = matches[0], provider = account.provider ?? config.reauthCheckinRules?.[account.origin]?.provider;

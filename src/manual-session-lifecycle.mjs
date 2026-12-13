@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from './runtime-config.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,7 +60,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === source) {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  const config = JSON.parse(await fs.readFile(path.join(root, 'config/config.json'), 'utf8'));
+  const config = await loadRuntimeConfig(root);
   if (report) await syncManualCompletion(root, report);
   await recordManualSessionClosure(root, state, report, config, { reason });
 }

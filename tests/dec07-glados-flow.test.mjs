@@ -11,7 +11,7 @@ import { classifyPageText } from '../src/detector.mjs';
 import { normalizeSequentialStatusCheck } from '../src/sequential-status.mjs';
 import { readReviewedPageStatus } from '../src/reviewed-page-status.mjs';
 import { getSamePageManualRule, createSamePageReadinessReader, samePageMaySubmit } from '../src/same-page-checkin.mjs';
-import { verifySequentialPageFallback } from '../src/browser.mjs';
+import { verifySequentialPageFallback, clickConfiguredSequentialAction } from '../src/browser.mjs';
 import { continueNativeSamePage } from '../src/same-page-sequential.mjs';
 import { recoverVerificationLoad } from '../src/verification-load-recovery.mjs';
 import { createSubmissionScope, readSubmissionJournal } from '../src/submission-guard.mjs';
@@ -170,7 +170,7 @@ const browserFixture = { skip: process.env.CHECKIN_BROWSER_FIXTURES !== '1', tim
 async function offlinePage(t, signed = false, change = {}) {
   const config = await privateFixture(t), browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close()); const context = await browser.newContext(), page = await context.newPage();
-  let submits = 0, clicks = 0, gets = 0;
+  let submits = 0, clicks = 0, gets = 0, accountChanged = false;
   const rewardAt = Date.now() - 1000;
   await context.route('**/*', async route => {
     if (route.request().method() === 'POST') { submits++; signed = !change.rewardMissing; return route.fulfill({ json: { ok: true } }); }
@@ -181,13 +181,14 @@ async function offlinePage(t, signed = false, change = {}) {
     assert.equal(url, status.url); gets++;
     return { url: () => url, status: () => 200, headers: () => ({ date: new Date().toUTCString() }),
       text: async () => JSON.stringify(payload(rewardAt, { time: rewardAt - (signed ? 0 : 86400000),
-        ...(change.accountChanged && clicks ? { user_id: 43 } : {}) })), dispose: async () => {} };
+        ...(change.accountChanged && clicks || accountChanged ? { user_id: 43 } : {}) })), dispose: async () => {} };
   };
   await page.goto(status.pageUrl);
   const documentAt = await page.evaluate(() => performance.timeOrigin);
   page.reload = () => assert.fail('No reload'); page.goto = () => assert.fail('No navigation');
   context.newPage = () => assert.fail('No passive check-in document');
   return { config, page, context, documentAt, submits: () => submits, gets: () => gets, clicks: () => clicks,
+    changeAccount: () => { accountChanged = true; },
     advance: async () => { clicks++; await page.evaluate(() => { document.querySelector('button').disabled = false;
       document.querySelector('input').value = 'fixture'; document.querySelector('.cf-turnstile').remove(); });
       return { clicked: true, outcome: 'challenge_clicked' }; } };
@@ -215,6 +216,20 @@ for (const [name, change, expected, submits] of [['signed', {}, 'already_signed'
       else assert.equal(journal.entries[0].state, 'confirmed'); }
   });
 }
+test('native reward account change in the pre-dispatch check stops without an intent or POST', browserFixture, async t => {
+  const f = await offlinePage(t);
+  f.config.samePageManualCheckinRules[origin] = { ...nativeRule, nativeClickChallenge: true, verificationProvider: 'cloudflare' };
+  let actions = 0;
+  const result = await continueNativeSamePage(f.page, target, f.config, { waitMs: 5000,
+    advanceChallenge: f.advance, dismiss: async () => {},
+    readEvidence: async () => ({ done: false, state: { status: 'ready' } }),
+    clickAction: async (...args) => { actions++; f.changeAccount(); return clickConfiguredSequentialAction(...args); } });
+  assert.equal(result.status, 'login_required'); assert.equal(result.failureCode, 'reward_account_changed');
+  assert.equal(result.submissionAttempted, false); assert.equal(result.actionAttempted, false);
+  assert.equal(actions, 1); assert.equal(f.submits(), 0);
+  assert.equal((await readSubmissionJournal(f.config.submissionJournalPath)).entries.length, 0);
+});
+
 test('ordinary fallback authenticates without Logout only with a bound reward account', browserFixture, async t => {
   const f = await offlinePage(t);
   await f.advance(); const step = { ...f.config.sequentialActionRules[origin].steps[0], statusCheck: status };

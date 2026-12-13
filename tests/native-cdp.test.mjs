@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from 'node:http';
+import { once } from 'node:events';
 import {
   connectOverCdpWithRetry,
   evaluateOverRawCdp,
@@ -69,7 +71,7 @@ test("原生浏览器调试端口冷启动时会重试直到连接成功", async
     timeoutMs: 1000, attemptTimeoutMs: 50, retryDelayMs: 1,
   }), expected);
   assert.equal(attempts, 3);
-  assert.deepEqual(new Set(endpoints), new Set(["http://127.0.0.1:12345"]));
+  assert.deepEqual(endpoints, ["http://127.0.0.1:12345", "http://[::1]:12345", "http://127.0.0.1:12345"]);
 });
 
 test('raw CDP never replays a mutating expression after a lost reply',async()=>{
@@ -105,7 +107,63 @@ test("原生浏览器调试连接在总时限内有界失败", async () => {
     retryDelayMs: 5,
   }), /限定时间/);
   assert.ok(attempts >= 1);
-  assert.ok(attempts <= 6);
+  assert.ok(attempts <= 10);
+});
+
+test('CDP falls back to literal IPv6 loopback without changing the port', async () => {
+  const endpoints = [];
+  const connection = await connectOverCdpWithRetry({ connectOverCDP: async endpoint => {
+    endpoints.push(endpoint);
+    if (endpoint === 'http://127.0.0.1:12345') throw new Error('ECONNREFUSED');
+    assert.equal(endpoint, 'http://[::1]:12345');
+    return { connected: true };
+  } }, 12345, { timeoutMs: 500 });
+  assert.equal(connection.connected, true);
+  assert.deepEqual(endpoints, ['http://127.0.0.1:12345', 'http://[::1]:12345']);
+});
+
+test('raw CDP discovers an IPv6-only server and still sends a mutation once', async t => {
+  const requests = [], sockets = [], commands = [];
+  const server = http.createServer((request, response) => {
+    requests.push(request.url);
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify([{ type: 'page', url: 'https://target.test/profile',
+      webSocketDebuggerUrl: `ws://[::1]:${server.address().port}/page` }]));
+  });
+  server.listen({ host: '::1', port: 0, ipv6Only: true });
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  class Socket {
+    listeners = new Map();
+    constructor(url) { sockets.push(url); queueMicrotask(() => this.listeners.get('open')?.({})); }
+    addEventListener(type, callback) { this.listeners.set(type, callback); }
+    send(raw) {
+      const command = JSON.parse(raw); commands.push(command);
+      queueMicrotask(() => this.listeners.get('message')?.({ data: JSON.stringify({ id: command.id,
+        result: { result: { value: 'observed' } } }) }));
+    }
+    close() {}
+  }
+  const port = server.address().port;
+  assert.equal(await evaluateOverRawCdp(port, 'https://target.test', 'performAction()', {
+    WebSocketImpl: Socket, timeoutMs: 1500, attemptTimeoutMs: 200,
+  }), 'observed');
+  assert.deepEqual(requests, ['/json/list']);
+  assert.deepEqual(sockets, [`ws://[::1]:${port}/page`]);
+  assert.equal(commands.length, 1);
+});
+
+test('raw CDP refuses remote debugger sockets and HTTP redirects during fallback', async () => {
+  const endpoints = [];
+  await assert.rejects(evaluateOverRawCdp(12345, 'https://target.test', 'performAction()', {
+    timeoutMs: 15, retryDelayMs: 5,
+    fetchImpl: async (url, options) => {
+      endpoints.push(url); assert.equal(options.redirect, 'error');
+      return { ok: true, json: async () => [{ type: 'page', url: 'https://target.test/',
+        webSocketDebuggerUrl: 'ws://outside.test:12345/page' }] };
+    }, WebSocketImpl: class { constructor() { assert.fail('must not connect to a remote socket'); } },
+  }), /限定时间/);
+  assert.ok(endpoints.every(endpoint => ['http://127.0.0.1:12345/json/list', 'http://[::1]:12345/json/list'].includes(endpoint)));
 });
 
 test("原生登录与检查器统一使用浏览器中性的 CDP 冷启动重试", async () => {
